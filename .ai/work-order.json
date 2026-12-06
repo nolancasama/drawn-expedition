@@ -1,0 +1,49 @@
+{
+  "task": "Phase A of a new Godot 4.6 2D physics game 'Drawn Expedition': build the playable foundation — freeform vehicle drawing editor with real concave collision, wheels/engine/drivetrain physics, workshop-to-drive transition, save/persistence of the single campaign vehicle, a basic test lab, campaign map shell, and Mission 1 (The Race). Read docs-design/BRIEF.md (full product brief) and DESIGN_DECISIONS.md (binding technical decisions) first. Project folder is empty apart from those docs and tool scripts; create the Godot project from scratch.",
+  "requirements": [
+    "Godot 4.6 project (project.godot, GDScript only, no C#, no addons). Main scene boots to a title/campaign map. Physics ticks 120 Hz, gravity 9.81 m/s^2 at 1 m = 50 px (put scale constants in one autoload, e.g. Units). Folder layout per DESIGN_DECISIONS: vehicle/, physics/, world/, missions/, ui/, tests/.",
+    "Vehicle design is a pure serialisable data model (VehicleDesign: name, color, list of Parts). Part kinds for Phase A: drawn shape (polygon in metres, material), wheel (position, radius, material, driven flag, suspension stiffness/damping/travel), engine (position, max power W, max torque Nm, mass). A VehicleBuilder turns a design into physics nodes; nothing in the editor depends on physics nodes. Design round-trips to JSON losslessly.",
+    "Workshop editor (side view, grid, mouse): freehand draw closed shape (auto-close, simplify points, reject self-intersecting with a visible message), polygon tool (click vertices), select/move/rotate/scale shapes, vertex drag edit, erase brush that subtracts a circle from shapes via Geometry2D.clip_polygons (splitting into multiple shapes if needed), duplicate, delete, undo/redo (Ctrl+Z / Ctrl+Y, command or snapshot stack), place/move/resize wheels, toggle driven, place/move engine, material picker (Steel, Aluminum, Wood, Rubber with realistic relative densities ~7850/2700/600/1100 kg/m^3 and friction values), vehicle name + color.",
+    "Connectivity validation: all shapes must touch/overlap to form one connected rigid body (shapes are rigidly fused when they overlap or touch within a small tolerance); each wheel must overlap or be within reach of a shape (axle mount); engine must sit on a shape; at least one driven wheel. Invalid parts are highlighted red with a short reason; Drive/Test buttons disabled with explanation while invalid.",
+    "Physics build: all drawn shapes of the chassis become ONE RigidBody2D with multiple CollisionPolygon2D built from Geometry2D.decompose_polygon_in_convex (never a single convex hull) so concave scoops/containers work. Mass, center of mass (set center_of_mass_mode custom) and inertia computed from the shell model in DESIGN_DECISIONS (perimeter x panel thickness 0.01 m x 1.8 m width x density, plus small fill fraction) plus engine and wheel masses. Show COM marker in editor and stats panel (mass, COM, wheelbase, ground clearance, est. Cd, power/weight).",
+    "Wheels: separate RigidBody2D circles joined to the chassis with suspension (GrooveJoint2D + DampedSpringJoint2D or an equivalent stable approach); wheel material friction affects traction. Driven wheels receive torque from the engine via drivetrain: wheel torque = min(T_max, P_max/omega) * gear factor, shared among driven wheels; Space brakes (opposing torque bounded by friction); rolling resistance force ~ Crr*N; aerodynamic drag 0.5*rho*Cd*A*v^2 applied at chassis using estimate from the silhouette (frontal height x 1.8 m, Cd from nose slope/tail taper/underbody gap). CCD on chassis and wheels. Must be stable (no explosions/jitter) for wheel radii 0.2-1.5 m and masses 50-3000 kg; clamp extreme mass ratios with a validation warning.",
+    "Driving: A/D or Left/Right throttle forward/reverse, Space brake, R restart, Esc pause menu (resume, restart, back to workshop). Smooth follow camera that auto-zooms to fit the vehicle bounding box plus speed look-ahead; mouse wheel manual zoom. HUD: speed km/h, distance, time, engine power use.",
+    "Test lab (from workshop): at least Acceleration (0-60 km/h time, 100 m time) and Top Speed track with automatic measurement, plus a static wind-tunnel panel showing estimated Cd, frontal area, drag force at 30/60/90/120 km/h, estimated top speed from power vs drag+rolling, power needed to hold 60/90 km/h; streamlines drawn around the silhouette labelled 'illustrative'; numbers labelled 'estimate'. Results stored on the vehicle record and compared against the previous version's results.",
+    "Mission 1 The Race: ~800 m mostly flat road with gentle rises, a start line, finish line, and an AI opponent that is a fixed-design vehicle built with the same VehicleBuilder and driven by full throttle (fair physics, beatable by a reasonable non-sports-car design with modest tuning; starting vehicle should lose narrowly). Results screen: win/lose, time, margin, retry or return to workshop. Completion unlocks mission 2 on the campaign map (missions 2-5 shown as locked placeholders with preview text).",
+    "Persistence: one campaign save in user://save.json containing current VehicleDesign, unlocked missions, per-mission best results, and a history list of snapshots (design + stats + mission + timestamp) appended after each completed mission. Vehicle is never reset between missions. Starting vehicle: a simple boxy wooden cart with two wheels and a small engine. Workshop shows a 'Vehicle history' list where any snapshot can be loaded as current without deleting others.",
+    "Developer mode (F1 toggles): unlock all missions, show collision shapes, COM, velocity vector, pause (P) / single-step (O) / time scale ([ and ]).",
+    "Headless test suite tests/run_tests.gd (extends SceneTree, exits with code 0/1, prints PASS/FAIL per test) runnable via `npm test`: JSON round-trip of a design; convex decomposition preserves a U-shaped scoop's concavity (a ball dropped into a U shape rests inside it); mass/COM change when a part is added; two designs with different mass reach different 0-60 times on flat ground; wheels stay attached and chassis stable after 10 s driving over bumps; no tunneling of a 0.3 m box at 40 m/s into a 0.1 m wall; save->load reproduces identical design.",
+    "Export presets: export_presets.cfg with 'Web' preset (export path docs/index.html, threads off, no extensions) and 'Windows' preset. `npm run build:web` must produce docs/index.html. Add docs/.nojekyll.",
+    "Clean, readable engineering-lab UI style (dark slate panels, blueprint grid, accent color), using Godot Control nodes; all drawing in _draw(). No external assets required.",
+    "Update CURRENT_STATE.md (what exists, how to run, known issues, next steps = Phase B: missions 2-5, cargo, hinges/powered joints) and append to DESIGN_DECISIONS.md any meaningful decisions you make (e.g. suspension approach, Cd formula)."
+  ],
+  "constraints": [
+    "Do not implement missions 2-5 gameplay, hinges, or powered joints in this phase, but keep Part kinds extensible for them (hinge connecting two shape groups into separate bodies).",
+    "Do not grant performance bonuses based on resemblance to real vehicles; all performance must come from simulated physics.",
+    "Edit source files with structured write/edit tools; if a shell-based edit fails on quoting once, switch to file-writing tools.",
+    "Do not commit node_modules or .godot/. Do not push.",
+    "Use only Godot built-in physics (GodotPhysics2D)."
+  ],
+  "startingPoints": [
+    "docs-design/BRIEF.md",
+    "DESIGN_DECISIONS.md",
+    "package.json",
+    "tools/run-godot.js"
+  ],
+  "validation": [
+    "npm run import",
+    "npm test",
+    "npm run build:web"
+  ],
+  "behavioralAcceptance": {
+    "owner": "controller",
+    "description": "Claude launches the game, draws a vehicle, drives the race, and inspects screenshots."
+  },
+  "category": "game-feature",
+  "complexity": "hard",
+  "bounded": false,
+  "exploration": "none",
+  "risk": "medium",
+  "expectedCost": "large",
+  "composition": "phased: Phase A foundation now; Phase B missions 2-5/cargo/hinges and Phase C history/polish follow sequentially because they touch the same files. Design decisions already frozen in DESIGN_DECISIONS.md."
+}

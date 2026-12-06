@@ -1,0 +1,29 @@
+; Drawn Expedition — SI design data, pixel-space Godot Physics 2D.
+config_version=5
+
+[application]
+config/name="Drawn Expedition"
+run/main_scene="res://ui/main.tscn"
+config/features=PackedStringArray("4.6", "GL Compatibility")
+config/description="Draw, test, and drive one evolving vehicle across an expedition."
+
+[autoload]
+Units="*res://physics/units.gd"
+SaveStore="*res://vehicle/save_store.gd"
+
+[display]
+window/size/viewport_width=1366
+window/size/viewport_height=768
+window/stretch/mode="canvas_items"
+
+[physics]
+common/physics_ticks_per_second=120
+2d/physics_engine="GodotPhysics2D"
+2d/default_gravity=490.5
+2d/solver/solver_iterations=16
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/default_filters/use_nearest_mipmap_filter=false
+environment/defaults/default_clear_color=Color(0.035, 0.055, 0.085, 1)
