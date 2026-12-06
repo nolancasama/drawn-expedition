@@ -7,6 +7,7 @@ signal restart_requested
 const Builder = preload("res://vehicle/vehicle_builder.gd")
 const Road = preload("res://world/test_road.gd")
 const Missions = preload("res://missions/mission_definition.gd")
+const Backdrop = preload("res://world/backdrop.gd")
 const MECHANISM_KEYS := [[KEY_1, KEY_2], [KEY_3, KEY_4], [KEY_5, KEY_6], [KEY_Q, KEY_E], [KEY_Z, KEY_X]]
 var design: Dictionary
 var mode := "race"
@@ -35,6 +36,10 @@ var complete := false
 var stepping := 0
 var sample_timer := 0.0
 var lab_countdown := 1.5
+var brake_start_x := -1.0
+var brake_speed := 0.0
+var max_grade := 0.0
+var stalled_seconds := 0.0
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -44,6 +49,7 @@ func _ready() -> void:
 	else:
 		road = Road.new()
 		road.flat = mode != "race"
+		road.incline = mode == "incline"
 	add_child(road)
 	rig = Builder.build(design)
 	rig.position = road.spawn_position(design, start_x) if mode == "mission" else _road_spawn(design)
@@ -65,6 +71,10 @@ func _ready() -> void:
 	camera.position_smoothing_enabled = true
 	camera.position_smoothing_speed = 4.0
 	add_child(camera)
+	var backdrop := Backdrop.new()
+	backdrop.camera = camera
+	backdrop.theme_name = "mountain" if mode == "mission" and mission_id in [4, 5] else "plains"
+	add_child(backdrop)
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	var root := Control.new()
@@ -79,7 +89,7 @@ func _ready() -> void:
 	top.add_child(column)
 	hud = LabStyle.label("Settling suspension…", 22)
 	column.add_child(hud)
-	column.add_child(LabStyle.label("A/D or ←/→  throttle   •   Space  brake   •   R  restart   •   Esc  pause   •   wheel  zoom", 14))
+	column.add_child(LabStyle.label("A/D or arrows  throttle   •   Space  brake   •   R  restart   •   Esc  pause   •   wheel  zoom", 14))
 	dev_hud = LabStyle.label("", 14)
 	column.add_child(dev_hud)
 	pause_panel = PanelContainer.new()
@@ -127,8 +137,12 @@ func _physics_process(delta: float) -> void:
 		hud.text = "%s • starting in %.1f" % [_mode_title(), maxf(lab_countdown, 0.0)]
 		return
 	elapsed += delta
-	var throttle := 1.0 if mode in ["acceleration", "top_speed"] else _input_throttle()
-	rig.set_controls(throttle, 1.0 if Input.is_physical_key_pressed(KEY_SPACE) else 0.0)
+	var throttle := 1.0 if mode in ["acceleration", "top_speed", "incline"] else _input_throttle()
+	var brake := 1.0 if Input.is_physical_key_pressed(KEY_SPACE) else 0.0
+	if mode == "braking":
+		throttle = 0.0 if brake_start_x >= 0.0 else 1.0
+		brake = 1.0 if brake_start_x >= 0.0 else 0.0
+	rig.set_controls(throttle, brake)
 	for pair in MECHANISM_KEYS.size():
 		rig.set_mechanism_input(pair, float(Input.is_physical_key_pressed(MECHANISM_KEYS[pair][1])) - float(Input.is_physical_key_pressed(MECHANISM_KEYS[pair][0])))
 	if rival != null:
@@ -160,6 +174,23 @@ func _physics_process(delta: float) -> void:
 			var result := objectives.duplicate(true)
 			result.merge({"mission": mission_id, "won": objectives.get("complete", false), "time": elapsed, "vehicle_mass": rig.stats.mass, "top_speed": peak_speed, "timeout": elapsed >= road.time_limit}, true)
 			_finish(result)
+	elif mode == "braking":
+		if brake_start_x < 0.0 and speed * 3.6 >= 50.0:
+			brake_start_x = rig.chassis.global_position.x
+			brake_speed = speed * 3.6
+		if brake_start_x >= 0.0 and speed < 0.2:
+			_finish({"mode": mode, "time": elapsed, "stopping_distance": (rig.chassis.global_position.x - brake_start_x) / Units.SCALE, "brake_speed": brake_speed})
+		elif elapsed >= 60.0:
+			_finish({"mode": mode, "time": elapsed, "stopping_distance": -1.0, "brake_speed": brake_speed})
+	elif mode == "incline":
+		var d := maxf(0.0, (rig.chassis.global_position.x - 700.0) / Units.SCALE)
+		if rig.velocity_mps().x > 0.3:
+			max_grade = maxf(max_grade, 0.002 * d)
+			stalled_seconds = 0.0
+		else:
+			stalled_seconds += delta
+		if (elapsed > 3.0 and stalled_seconds >= 2.0) or elapsed >= 90.0:
+			_finish({"mode": mode, "time": elapsed, "max_grade": max_grade * 100.0, "max_angle": rad_to_deg(atan(max_grade))})
 	else:
 		sample_timer += delta
 		if sample_timer >= 1.0:
@@ -194,14 +225,14 @@ func _process(delta: float) -> void:
 	camera.position = rig.chassis.global_position + bounds.get_center() * Units.SCALE + lookahead
 	dev_hud.visible = developer
 	if developer:
-		dev_hud.text = "DEV • P pause / O step • [ ] time ×%.2f • COM + velocity + collision shapes" % Engine.time_scale
+		dev_hud.text = "DEV • P pause / O step • [ ] time x%.2f • COM + velocity + collision shapes" % Engine.time_scale
 	queue_redraw()
 
 func _update_hud(speed: float, distance: float) -> void:
 	var rival_info := ""
 	if rival != null:
 		var gap: float = (rig.chassis.global_position.x - rival.chassis.global_position.x) / Units.SCALE
-		rival_info = "  |  Rival %+.1f m" % gap
+		rival_info = "  |  You lead by %.1f m" % gap if gap >= 0.0 else "  |  Rival ahead by %.1f m" % -gap
 	hud.text = "%s  •  %.1f km/h  |  %.0f m  |  %.2f s  |  %.1f kW%s" % [_mode_title(), speed * 3.6, distance, elapsed, rig.power_use / 1000.0, rival_info]
 	if mode == "mission":
 		for line in objectives.get("checklist", []):
@@ -213,7 +244,7 @@ func _update_hud(speed: float, distance: float) -> void:
 func _mode_title() -> String:
 	if mode == "mission":
 		return mission.title
-	return {"race": "THE RACE · 800 m", "acceleration": "ACCELERATION · automatic throttle", "top_speed": "TOP SPEED · automatic throttle"}.get(mode, mode)
+	return {"race": "THE RACE · 800 m", "acceleration": "ACCELERATION · automatic throttle", "top_speed": "TOP SPEED · automatic throttle", "incline": "INCLINE · grade rises 0.2 % per metre", "braking": "BRAKING · full stop from 50 km/h"}.get(mode, mode)
 
 func _finish(result: Dictionary) -> void:
 	if complete:

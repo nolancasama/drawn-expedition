@@ -5,6 +5,7 @@ const Session = preload("res://world/drive_session.gd")
 const WindTunnel = preload("res://ui/wind_tunnel.gd")
 const Forces = preload("res://physics/vehicle_forces.gd")
 const Missions = preload("res://missions/mission_definition.gd")
+const VehicleThumb = preload("res://ui/vehicle_thumb.gd")
 var screen: Node
 var developer := false
 var active_mode := "race"
@@ -67,7 +68,14 @@ func _show_map() -> void:
 	details.add_child(LabStyle.label(design.name, 26))
 	details.add_child(LabStyle.label("%.0f kg  •  %.1f kW  •  %d saved expeditions" % [stats.mass, stats.power / 1000.0, SaveStore.data.history.size()]))
 	details.add_child(LabStyle.paragraph("Your vehicle carries forward. Draw, tune, measure, and try again."))
-	summary_row.add_child(LabStyle.button("OPEN WORKSHOP →", _show_workshop))
+	var thumb := VehicleThumb.new()
+	thumb.design = design
+	thumb.custom_minimum_size = Vector2(180, 90)
+	summary_row.add_child(thumb)
+	var actions := VBoxContainer.new()
+	summary_row.add_child(actions)
+	actions.add_child(LabStyle.button("OPEN WORKSHOP", _show_workshop))
+	actions.add_child(LabStyle.button("VEHICLE TIMELINE", _show_timeline))
 	var route := HBoxContainer.new()
 	route.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	route.add_theme_constant_override("separation", 14)
@@ -80,11 +88,13 @@ func _show_map() -> void:
 		contents.add_theme_constant_override("separation", 14)
 		card.add_child(contents)
 		var unlocked: bool = developer or SaveStore.data.unlocked_missions.has(index + 1)
-		contents.add_child(LabStyle.label("%02d  %s" % [index + 1, "●" if unlocked else "○"], 28))
+		contents.add_child(LabStyle.label("%02d  %s" % [index + 1, "OPEN" if unlocked else "LOCKED"], 22))
 		var titles := ["THE RACE", "SUPPLY\nDELIVERY", "ROADSIDE\nCOLLECTION", "MOUNTAIN\nEXPEDITION", "COMBINED\nEXPEDITION"]
 		contents.add_child(LabStyle.label(titles[index], 20))
 		var definition = Missions.get_mission(index + 1)
-		var preview := LabStyle.paragraph(definition.briefing)
+		var preview := LabStyle.paragraph(definition.summary)
+		preview.tooltip_text = definition.briefing
+		preview.mouse_filter = Control.MOUSE_FILTER_PASS
 		preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		contents.add_child(preview)
 		var best: Dictionary = SaveStore.data.best_results.get(str(index + 1), {})
@@ -96,6 +106,67 @@ func _show_map() -> void:
 	column.add_child(LabStyle.paragraph("Complete each mission to open the next checkpoint. Your vehicle and history carry forward.\nHinges and springs unlock after Supply Delivery; powered hinges are available from Mission 3."))
 	if developer:
 		column.add_child(LabStyle.label("DEVELOPER MODE • All missions and components unlocked", 16))
+
+## Timeline of the one vehicle: a card per completed-mission snapshot, then the current design.
+## Each card shows what changed versus the card before it.
+func _show_timeline() -> void:
+	var column := _page("VEHICLE TIMELINE", "%s  /  how your invention evolved  /  loading a version keeps every later one" % SaveStore.data.design.name, "Timeline")
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	column.add_child(scroll)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	scroll.add_child(row)
+	var entries: Array = []
+	for snapshot in SaveStore.data.history:
+		entries.append({"design": snapshot.design, "title": Missions.get_mission(int(snapshot.get("mission", 1))).title, "result": snapshot.get("result", {}), "lab": snapshot.get("lab_results", {}), "index": entries.size()})
+	entries.append({"design": SaveStore.data.design, "title": "Current workshop design", "result": {}, "lab": SaveStore.data.get("lab_results", {}), "index": -1})
+	var previous: Dictionary = {}
+	for entry in entries:
+		var stats: Dictionary = VehicleDesign.stats(entry.design)
+		var card := PanelContainer.new()
+		card.custom_minimum_size = Vector2(250, 0)
+		row.add_child(card)
+		var body := VBoxContainer.new()
+		body.add_theme_constant_override("separation", 6)
+		card.add_child(body)
+		body.add_child(LabStyle.label("v%d" % (entry.index + 1) if entry.index >= 0 else "NOW", 24))
+		body.add_child(LabStyle.label(entry.title, 15))
+		var thumb := VehicleThumb.new()
+		thumb.design = entry.design
+		thumb.custom_minimum_size = Vector2(230, 110)
+		body.add_child(thumb)
+		var lines := PackedStringArray()
+		lines.append("Mass %.0f kg%s" % [stats.mass, _delta(stats.mass, previous.get("mass", null), "kg")])
+		lines.append("Power %.1f kW  •  Cd %.2f" % [stats.power / 1000.0, stats.get("cd", 0.0)])
+		var top: Dictionary = entry.lab.get("top_speed", {}).get("current", {}) if entry.lab.get("top_speed", {}) is Dictionary else {}
+		var accel: Dictionary = entry.lab.get("acceleration", {}).get("current", {}) if entry.lab.get("acceleration", {}) is Dictionary else {}
+		if not top.is_empty():
+			lines.append("Top speed %.1f km/h%s" % [top.get("top_speed", 0.0), _delta(top.get("top_speed", 0.0), previous.get("top", null), "km/h")])
+		if not accel.is_empty() and float(accel.get("zero_sixty", -1.0)) > 0.0:
+			lines.append("0–60 %.2f s" % accel.zero_sixty)
+		var parts := {"shape": 0, "wheel": 0, "hinge": 0, "powered_hinge": 0, "spring": 0}
+		for part in entry.design.parts:
+			parts[part.kind] = int(parts.get(part.kind, 0)) + 1
+		lines.append("%d panels • %d wheels • %d joints" % [parts.shape, parts.wheel, parts.hinge + parts.powered_hinge + parts.spring])
+		if not entry.result.is_empty():
+			lines.append("Mission time %.1f s • delivered %d" % [float(entry.result.get("time", 0.0)), int(entry.result.get("delivered", 0))])
+		body.add_child(LabStyle.paragraph("\n".join(lines)))
+		if entry.index >= 0:
+			body.add_child(LabStyle.button("Load this version", _load_version.bind(entry.index)))
+		previous = {"mass": stats.mass, "top": top.get("top_speed", null) if not top.is_empty() else null}
+	column.add_child(LabStyle.button("Back to campaign map", _show_map))
+
+func _delta(value: float, before: Variant, unit: String) -> String:
+	if before == null:
+		return ""
+	var change := value - float(before)
+	return "" if absf(change) < 0.05 else "  (%+.1f %s)" % [change, unit]
+
+func _load_version(index: int) -> void:
+	SaveStore.load_snapshot(index)
+	_show_timeline()
 
 func _prepare_mission(id: int) -> void:
 	active_mission = id
@@ -152,12 +223,16 @@ func _show_lab() -> void:
 	tests.add_theme_constant_override("separation", 16)
 	right.add_child(tests)
 	tests.add_child(LabStyle.label("INSTRUMENTED RUNS", 24))
-	tests.add_child(LabStyle.paragraph("Automatic full throttle on level ground. Measurements start after suspension settles. Each run ends automatically; timeout is 90 seconds."))
+	tests.add_child(LabStyle.paragraph("Automatic runs after the suspension settles; each ends by itself."))
 	tests.add_child(LabStyle.button("Acceleration · 0–60 + 100 m", func(): _start_drive("acceleration")))
 	tests.add_child(LabStyle.paragraph(_comparison_text("acceleration")))
 	tests.add_child(LabStyle.button("Top speed · sustained run", func(): _start_drive("top_speed")))
 	tests.add_child(LabStyle.paragraph(_comparison_text("top_speed")))
-	column.add_child(LabStyle.button("← Back to workshop", _show_workshop))
+	tests.add_child(LabStyle.button("Incline · steepest climb", func(): _start_drive("incline")))
+	tests.add_child(LabStyle.paragraph(_comparison_text("incline")))
+	tests.add_child(LabStyle.button("Braking · stop from 50 km/h", func(): _start_drive("braking")))
+	tests.add_child(LabStyle.paragraph(_comparison_text("braking")))
+	column.add_child(LabStyle.button("Back to workshop", _show_workshop))
 
 func _measurement(value: float, unit: String) -> String:
 	return "not reached" if value < 0.0 else "%.2f %s" % [value, unit]
@@ -175,6 +250,10 @@ func _comparison_text(mode: String) -> String:
 func _lab_summary(result: Dictionary, mode: String) -> String:
 	if mode == "acceleration":
 		return "0–60 %s; 100 m %s" % [_measurement(result.get("zero_sixty", -1.0), "s"), _measurement(result.get("hundred_metres", -1.0), "s")]
+	if mode == "incline":
+		return "max grade %.1f %% (%.1f°)" % [result.get("max_grade", 0.0), result.get("max_angle", 0.0)]
+	if mode == "braking":
+		return "stopped in %s from %.0f km/h" % [_measurement(result.get("stopping_distance", -1.0), "m"), result.get("brake_speed", 0.0)]
 	return "%.1f km/h (%s)" % [result.get("top_speed", 0.0), "steady" if result.get("converged", false) else "90 s peak"]
 
 func _start_drive(mode: String) -> void:

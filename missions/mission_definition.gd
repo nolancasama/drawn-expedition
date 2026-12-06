@@ -6,6 +6,8 @@ const RaceRoad = preload("res://world/test_road.gd")
 var id := 1
 var title := "The Race"
 var briefing := ""
+## One-line card text for the campaign map; the full briefing is the tooltip.
+var summary := ""
 var level_builder: Callable
 var objective_evaluator: Callable
 var rating_fields := PackedStringArray(["time", "delivered", "vehicle_mass"])
@@ -20,6 +22,13 @@ static func get_mission(mission_id: int) -> MissionDefinition:
 		"Recover at least six of eight rocks, barrels, logs and light crates scattered along 500 m of road. Look in dips, against walls and on slopes. Bring them to rest in the delivery pit. Powered hinges are available; any physical solution is valid.",
 		"Load three boxes, then cross 440 m of steep climbs, gravel, ice, one-metre gaps, rocks and steps. Choose the upper gap shortcut or lower valley. Fit through the 2.2 m overhang and deliver at least two boxes.",
 		"One continuous 900 m expedition: reach the 220 m time gate within 24 seconds, load three boxes, collect at least three of five roadside objects, cross the mountain and low passage, then deliver all three boxes plus three objects. Workshop access requires a restart."
+	][definition.id - 1]
+	definition.summary = [
+		"Win an 800 m race against a fixed-design rival.",
+		"Carry five loose 40 kg boxes 600 m to the settlement.",
+		"Gather six of eight scattered objects into the pit.",
+		"Haul cargo over climbs, ice, gaps and a low overhang.",
+		"Everything at once: one vehicle, no workshop stops."
 	][definition.id - 1]
 	definition.level_builder = func() -> Node2D:
 		if definition.id == 1:

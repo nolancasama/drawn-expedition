@@ -148,7 +148,7 @@ func _ready() -> void:
 	side.add_child(history)
 	_button(side, "Load selected snapshot", _load_history)
 	_label(side, "Snapshots stay in history when loaded.\nCtrl+Z / Ctrl+Y: undo / redo\nCtrl+D: duplicate  |  Delete: remove", 12)
-	message_label = _label(layout, "Click a part and drag to move. Draw touching shapes to fuse a chassis.", 14)
+	message_label = _label(layout, "MISSION: " + MissionDefinition.get_mission(mission_id).briefing, 14)
 	message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	canvas.design_changed.connect(_design_changed)
 	canvas.selection_changed.connect(_selection_changed)
@@ -166,6 +166,7 @@ func refresh_unlocks() -> void:
 		return
 	var titles := ["The Race", "Supply Delivery", "Roadside Collection", "Mountain Expedition", "Combined Expedition"]
 	drive_button.text = "Drive: " + titles[clampi(mission_id - 1, 0, 4)]
+	drive_button.tooltip_text = MissionDefinition.get_mission(mission_id).briefing
 	var mechanisms_unlocked: bool = developer or SaveStore.data.get("unlocked_missions", [1]).has(3)
 	for kind in mechanism_buttons:
 		var button: Button = mechanism_buttons[kind]
@@ -304,7 +305,7 @@ func _refresh_history() -> void:
 	for i in snapshots.size():
 		var snapshot: Dictionary = snapshots[i]
 		var vehicle: Dictionary = snapshot.get("design", {})
-		var mission := str(snapshot.get("mission", "Mission"))
+		var mission: String = MissionDefinition.get_mission(int(snapshot.get("mission", 1))).title
 		var timestamp := str(snapshot.get("timestamp", ""))
 		history.add_item("%d · %s\n%s · %s" % [i + 1, vehicle.get("name", "Vehicle"), mission, timestamp])
 		history.set_item_metadata(history.item_count - 1, i)

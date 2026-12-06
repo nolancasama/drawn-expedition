@@ -81,7 +81,7 @@ func _mountain_road(offset: float) -> void:
 	_profile([[offset + 165, -10.4], [offset + 188, -8]], 0.1)
 	_profile([[offset + 188, -8], [offset + 201, -8]], 0.9)
 	# One-metre gap: speed can bridge onto the upper shortcut; the lower route is continuous below.
-	_profile([[offset + 202, -8], [offset + 218, -16], [offset + 270, -16], [offset + 290, -7]], 0.9)
+	_profile([[offset + 202, -8], [offset + 218, -16], [offset + 270, -16], [offset + 290, -7]], 0.9, true)
 	_profile([[offset + 201, -8], [offset + 217, 1], [offset + 235, 3], [offset + 246, 1], [offset + 257, 3], [offset + 271, 0], [offset + 290, -7], [offset + 301, -7], [offset + 301, -7.4], [offset + 320, -7.4]], 0.9)
 	_profile([[offset + 321, -7.4], [offset + 334, -5.0], [offset + 355, -5], [offset + 370, 0], [offset + 485, 0]], 0.9)
 	_solid(Rect2(Vector2(offset + 338, -10.2), Vector2(16, 3.0)))
@@ -94,14 +94,14 @@ func _loading_dock(x: float, ramp_x: float) -> void:
 	var y := _height_metres(x)
 	_solid(Rect2(Vector2(x, y - dock_height_metres), Vector2(3.4, 0.24)))
 	# The raised platform has open space beneath it and a separate short approach ramp.
-	_profile([[x + 3.4, y - dock_height_metres], [ramp_x, y - dock_height_metres], [ramp_x + 5.0, y]], 0.75)
+	_profile([[x + 3.4, y - dock_height_metres], [ramp_x, y - dock_height_metres], [ramp_x + 5.0, y]], 0.75, true)
 	_label(x, "LOADING DOCK")
 
-func _profile(values: Array, friction: float = 0.9) -> void:
+func _profile(values: Array, friction: float = 0.9, deck := false) -> void:
 	var points := PackedVector2Array()
 	for value in values:
 		points.append(Vector2(float(value[0]) * SCALE, 420.0 + float(value[1]) * SCALE))
-	profiles.append({"points": points, "friction": friction})
+	profiles.append({"points": points, "friction": friction, "deck": deck})
 
 func _solid(metre_rect: Rect2) -> void:
 	solid_rects.append(Rect2(Vector2(metre_rect.position.x * SCALE, 420.0 + metre_rect.position.y * SCALE), metre_rect.size * SCALE))
@@ -226,6 +226,34 @@ func update_progress(player_x: float, elapsed: float) -> void:
 		gate_passed = true
 
 func _draw() -> void:
+	# Solid earth under every route profile so terrain reads as ground, not wires.
+	for profile in profiles:
+		var points: PackedVector2Array = profile.points
+		if points.size() < 2:
+			continue
+		var fill := points.duplicate()
+		if profile.get("deck", false):
+			# Bridges and ramps are thin decks: open space underneath stays visible (and is real).
+			for i in range(points.size() - 1, -1, -1):
+				fill.append(points[i] + Vector2(0, 14))
+			if not Geometry2D.triangulate_polygon(fill).is_empty():
+				draw_colored_polygon(fill, Color("3b4f5c"))
+			continue
+		fill.append(Vector2(points[points.size() - 1].x, 420.0 + 40.0 * SCALE))
+		fill.append(Vector2(points[0].x, 420.0 + 40.0 * SCALE))
+		if Geometry2D.triangulate_polygon(fill).is_empty():
+			continue
+		draw_colored_polygon(fill, Color("2a2622"))
+		draw_polyline(points, Color("4a5b3f"), 16.0)
+	# Delivery zone marker: a settlement flag and a tinted pad.
+	if cargo_zone != null:
+		var zone_rect: Rect2 = cargo_zone.rectangle
+		var origin: Vector2 = cargo_zone.position
+		draw_rect(Rect2(origin + zone_rect.position, zone_rect.size), Color(0.35, 0.85, 0.6, 0.10))
+		var pole := origin + Vector2(zone_rect.position.x + 30.0, 0.0)
+		draw_line(pole, pole + Vector2(0, -260), Color("d8e2e6"), 4.0)
+		draw_colored_polygon(PackedVector2Array([pole + Vector2(0, -260), pole + Vector2(90, -235), pole + Vector2(0, -210)]), Color("5fd39a"))
+		draw_string(ThemeDB.fallback_font, pole + Vector2(12, -280), "DELIVERY", HORIZONTAL_ALIGNMENT_LEFT, -1, 26, Color("5fd39a"))
 	for profile in profiles:
 		var color := Color("7a9eab")
 		if float(profile.friction) <= 0.11:

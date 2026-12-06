@@ -61,3 +61,12 @@ Source brief: `docs-design/BRIEF.md` (the full original plan). Accepted in full 
 - **Cargo:** plain RigidBody2D objects (boxes 40 kg, rocks, barrels, logs, crates). Delivery counts an object only when its COM is inside the zone and it has stayed under 0.5 m/s for 1 s. No shape recognition anywhere.
 - **Levels:** profiles are metre-space polylines with per-segment friction (gravel 0.35, ice 0.10), drawn from the same data as the colliders. Mission 4 forks into an upper gap shortcut and a lower valley. Mission 5 has a 24 s time gate at 220 m and allows no mid-mission workshop.
 - **History:** snapshots are appended only on *completed* missions (brief §13); failed attempts only update best results.
+
+## 2026-12-06 — Phase C: presentation, lab, timeline (Claude, direct)
+
+- **Drive scene backdrop:** a screen-space CanvasLayer (`world/backdrop.gd`) draws a vertex-coloured sky gradient, sun, three parallax ridge layers and roadside posts every 25 m (sense of speed). It is decorative only and never touches physics. Plains palette for missions 1–3, cooler mountain palette for 4–5. Terrain gets an earth fill with a topsoil band. Bridges and ramps render as thin decks so the open space beneath them (which is physically real) stays visible.
+- **Wind tunnel airflow:** streamlines bend around the real upper/lower silhouette envelope of the drawn shapes, squeeze through the underbody gap, and leave a wake whose size scales with the estimated Cd. Wheels set the ground line but are left out of the envelope (narrow in 3D). Still labelled *illustrative*; the numbers come from the Cd estimate.
+- **Lab tests added:** Incline (grade rises 0.2 % per metre; result = steepest grade still climbed at > 0.3 m/s) and Braking (auto-accelerate to 50 km/h, full brake, measure stopping distance). Rough-terrain and cargo-loading tests remain deferred; Missions 2 and 4 cover those situations in play.
+- **Vehicle Timeline screen** (from the campaign map): a card per completed-mission snapshot plus "NOW", with a silhouette thumbnail, mass, power, Cd, lab results, deltas versus the previous card, and "Load this version" (later versions are kept).
+- **Web glyphs:** Godot's bundled web font has no arrows or geometric symbols (→ ← ● ○ ×), and the web build has no system-font fallback, so UI text sticks to ASCII plus basic punctuation (• · – ° ²).
+- **Map cards** show one-line mission summaries. The full briefing is the card tooltip, the workshop's bottom line, and the Drive button tooltip.
