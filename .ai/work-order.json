@@ -1,34 +1,37 @@
 {
-  "task": "Phase A of a new Godot 4.6 2D physics game 'Drawn Expedition': build the playable foundation — freeform vehicle drawing editor with real concave collision, wheels/engine/drivetrain physics, workshop-to-drive transition, save/persistence of the single campaign vehicle, a basic test lab, campaign map shell, and Mission 1 (The Race). Read docs-design/BRIEF.md (full product brief) and DESIGN_DECISIONS.md (binding technical decisions) first. Project folder is empty apart from those docs and tool scripts; create the Godot project from scratch.",
+  "task": "Phase B of 'Drawn Expedition' (Godot 4.6 2D physics vehicle game; Phase A foundation already committed): implement mechanisms (hinges, powered hinges, springs), physical cargo/objects, and Missions 2-5 with campaign progression. Read docs-design/BRIEF.md sections 6, 8-10, 15 and DESIGN_DECISIONS.md and CURRENT_STATE.md first.",
   "requirements": [
-    "Godot 4.6 project (project.godot, GDScript only, no C#, no addons). Main scene boots to a title/campaign map. Physics ticks 120 Hz, gravity 9.81 m/s^2 at 1 m = 50 px (put scale constants in one autoload, e.g. Units). Folder layout per DESIGN_DECISIONS: vehicle/, physics/, world/, missions/, ui/, tests/.",
-    "Vehicle design is a pure serialisable data model (VehicleDesign: name, color, list of Parts). Part kinds for Phase A: drawn shape (polygon in metres, material), wheel (position, radius, material, driven flag, suspension stiffness/damping/travel), engine (position, max power W, max torque Nm, mass). A VehicleBuilder turns a design into physics nodes; nothing in the editor depends on physics nodes. Design round-trips to JSON losslessly.",
-    "Workshop editor (side view, grid, mouse): freehand draw closed shape (auto-close, simplify points, reject self-intersecting with a visible message), polygon tool (click vertices), select/move/rotate/scale shapes, vertex drag edit, erase brush that subtracts a circle from shapes via Geometry2D.clip_polygons (splitting into multiple shapes if needed), duplicate, delete, undo/redo (Ctrl+Z / Ctrl+Y, command or snapshot stack), place/move/resize wheels, toggle driven, place/move engine, material picker (Steel, Aluminum, Wood, Rubber with realistic relative densities ~7850/2700/600/1100 kg/m^3 and friction values), vehicle name + color.",
-    "Connectivity validation: all shapes must touch/overlap to form one connected rigid body (shapes are rigidly fused when they overlap or touch within a small tolerance); each wheel must overlap or be within reach of a shape (axle mount); engine must sit on a shape; at least one driven wheel. Invalid parts are highlighted red with a short reason; Drive/Test buttons disabled with explanation while invalid.",
-    "Physics build: all drawn shapes of the chassis become ONE RigidBody2D with multiple CollisionPolygon2D built from Geometry2D.decompose_polygon_in_convex (never a single convex hull) so concave scoops/containers work. Mass, center of mass (set center_of_mass_mode custom) and inertia computed from the shell model in DESIGN_DECISIONS (perimeter x panel thickness 0.01 m x 1.8 m width x density, plus small fill fraction) plus engine and wheel masses. Show COM marker in editor and stats panel (mass, COM, wheelbase, ground clearance, est. Cd, power/weight).",
-    "Wheels: separate RigidBody2D circles joined to the chassis with suspension (GrooveJoint2D + DampedSpringJoint2D or an equivalent stable approach); wheel material friction affects traction. Driven wheels receive torque from the engine via drivetrain: wheel torque = min(T_max, P_max/omega) * gear factor, shared among driven wheels; Space brakes (opposing torque bounded by friction); rolling resistance force ~ Crr*N; aerodynamic drag 0.5*rho*Cd*A*v^2 applied at chassis using estimate from the silhouette (frontal height x 1.8 m, Cd from nose slope/tail taper/underbody gap). CCD on chassis and wheels. Must be stable (no explosions/jitter) for wheel radii 0.2-1.5 m and masses 50-3000 kg; clamp extreme mass ratios with a validation warning.",
-    "Driving: A/D or Left/Right throttle forward/reverse, Space brake, R restart, Esc pause menu (resume, restart, back to workshop). Smooth follow camera that auto-zooms to fit the vehicle bounding box plus speed look-ahead; mouse wheel manual zoom. HUD: speed km/h, distance, time, engine power use.",
-    "Test lab (from workshop): at least Acceleration (0-60 km/h time, 100 m time) and Top Speed track with automatic measurement, plus a static wind-tunnel panel showing estimated Cd, frontal area, drag force at 30/60/90/120 km/h, estimated top speed from power vs drag+rolling, power needed to hold 60/90 km/h; streamlines drawn around the silhouette labelled 'illustrative'; numbers labelled 'estimate'. Results stored on the vehicle record and compared against the previous version's results.",
-    "Mission 1 The Race: ~800 m mostly flat road with gentle rises, a start line, finish line, and an AI opponent that is a fixed-design vehicle built with the same VehicleBuilder and driven by full throttle (fair physics, beatable by a reasonable non-sports-car design with modest tuning; starting vehicle should lose narrowly). Results screen: win/lose, time, margin, retry or return to workshop. Completion unlocks mission 2 on the campaign map (missions 2-5 shown as locked placeholders with preview text).",
-    "Persistence: one campaign save in user://save.json containing current VehicleDesign, unlocked missions, per-mission best results, and a history list of snapshots (design + stats + mission + timestamp) appended after each completed mission. Vehicle is never reset between missions. Starting vehicle: a simple boxy wooden cart with two wheels and a small engine. Workshop shows a 'Vehicle history' list where any snapshot can be loaded as current without deleting others.",
-    "Developer mode (F1 toggles): unlock all missions, show collision shapes, COM, velocity vector, pause (P) / single-step (O) / time scale ([ and ]).",
-    "Headless test suite tests/run_tests.gd (extends SceneTree, exits with code 0/1, prints PASS/FAIL per test) runnable via `npm test`: JSON round-trip of a design; convex decomposition preserves a U-shaped scoop's concavity (a ball dropped into a U shape rests inside it); mass/COM change when a part is added; two designs with different mass reach different 0-60 times on flat ground; wheels stay attached and chassis stable after 10 s driving over bumps; no tunneling of a 0.3 m box at 40 m/s into a 0.1 m wall; save->load reproduces identical design.",
-    "Export presets: export_presets.cfg with 'Web' preset (export path docs/index.html, threads off, no extensions) and 'Windows' preset. `npm run build:web` must produce docs/index.html. Add docs/.nojekyll.",
-    "Clean, readable engineering-lab UI style (dark slate panels, blueprint grid, accent color), using Godot Control nodes; all drawing in _draw(). No external assets required.",
-    "Update CURRENT_STATE.md (what exists, how to run, known issues, next steps = Phase B: missions 2-5, cargo, hinges/powered joints) and append to DESIGN_DECISIONS.md any meaningful decisions you make (e.g. suspension approach, Cd formula)."
+    "Mechanisms in the data model, editor and builder: (a) HINGE part connecting two shape groups: shapes connected through a hinge become separate RigidBody2D bodies joined by PinJoint2D at the hinge point (connectivity validation treats a hinge as a valid connection between groups; rigid fusion still applies within a group). (b) POWERED HINGE: same, plus motor driven by player keys (assign a key pair per powered hinge from 1/2, 3/4, 5/6, Q/E, Z/X shown in editor and HUD), with bounded max torque (N*m, adjustable) and angular speed, optional angle limits, holds position when keys released (motor target 0 / lock). Motors consume power from the engine budget or a separate shown energy meter - motors must not be free unlimited torque. (c) SPRING part between two points on two different groups (DampedSpringJoint2D) with stiffness/damping/rest length. Validation must handle multi-body vehicles: every group reachable via fusion/hinge/spring+hinge; wheels/engine mount to a group; mass/COM/inertia per body. Show hinge pins and powered keys in editor overlay.",
+    "Unlocks: hinges and springs unlock after Mission 2 completion, powered hinges available from Mission 3 (developer mode unlocks all). Locked tools appear disabled with a tooltip.",
+    "Physical cargo & objects in world/: Cargo box (RigidBody2D, real mass e.g. 40 kg, 0.6 m, wood friction), plus varied collectible objects for Mission 3 (small rocks ~20 kg, barrels/round ~30 kg, long logs ~60 kg, light crates ~10 kg). Objects interact only through collision and friction - no attachment magic, no scoop/blade recognition. Cargo zones (Area2D rectangles) count objects whose COM is inside and which are at rest-ish (speed < 0.5 m/s for 1 s).",
+    "Mission 2 Supply Delivery: depot with 5 boxes stacked at a loading dock beside the start (dock height adjustable by design so player can drive under/beside it; a short ramp also exists), ~600 m rolling road with bumps, settlement delivery zone at the end. Success = 5 boxes in the zone within generous time (e.g. 6 min); partial deliveries shown; rating: time + boxes. Player may push, carry, tow, etc. If boxes fall off, they remain where they fell (player can go back).",
+    "Mission 3 Roadside Collection: ~500 m road with 8 scattered objects of varied size/shape/mass: some on flat ground, some against walls, some in shallow dips, some on slopes; delivery pit/zone near the end. Success = at least 6 of 8 delivered; rating by count and time.",
+    "Mission 4 Mountain Expedition: carry 3 cargo boxes across terrain built from polylines (StaticBody2D CollisionPolygon/SegmentShape): steep inclines (up to ~30 deg), uneven bumps, a loose/low-friction gravel section (friction ~0.35) and an ice patch (~0.1), small gaps (~1 m), rocks, abrupt steps (~0.4 m), a narrow passage with a low overhang (clearance ~2.2 m), and at least one branching alternate route (e.g. lower longer path vs high short path). Success = at least 2 of 3 boxes delivered.",
+    "Mission 5 Combined Expedition: one continuous level: high-speed road section with a rival-free time gate (must reach checkpoint within a time), cargo loading area (3 boxes), scattered collectibles (collect 3 of 5), rough mountain section, low narrow passage, final delivery zone requiring the cargo + collected objects. No workshop access mid-mission (only restart). Success criteria shown in HUD checklist.",
+    "Mission framework: a Mission definition object per mission (id, title, briefing text, level builder, objective evaluator, rating fields) used by a generic mission session (generalise world/drive_session.gd: race stays working). HUD shows objective checklist and live counts. Results screen shows completion separately from optional ratings (time, delivered count, vehicle mass). Completing mission N unlocks N+1, appends history snapshot, keeps vehicle (never reset). Mission previews on the campaign map show briefing text.",
+    "Spawn: the player vehicle spawns on level start resting on ground without intersecting terrain or cargo (raise to fit its bounding box).",
+    "Camera: auto-zoom so the whole vehicle plus nearby cargo is visible; manual zoom still works.",
+    "Headless tests added to tests/run_tests.gd (all existing tests must still pass): hinge vehicle builds two bodies joined and stays together after 5 s driving; powered hinge rotates with key input and holds under load; motor torque bounded (cannot lift beyond torque*lever limit); a box placed in a drawn U-container stays inside while driving 30 km/h on flat ground for 10 s; box on flat bed slides off under hard braking from high speed (physics, not scripted); cargo zone counts resting boxes correctly; each mission level builds and an empty starter vehicle spawns without intersecting terrain; save/load round-trip includes hinges/springs.",
+    "Keep `npm run build:web` producing docs/index.html; rebuild it at the end.",
+    "Update CURRENT_STATE.md and append meaningful decisions to DESIGN_DECISIONS.md (multi-body approach, motor energy model, level layouts, unlock rules)."
   ],
   "constraints": [
-    "Do not implement missions 2-5 gameplay, hinges, or powered joints in this phase, but keep Part kinds extensible for them (hinge connecting two shape groups into separate bodies).",
-    "Do not grant performance bonuses based on resemblance to real vehicles; all performance must come from simulated physics.",
+    "No premade scoops, cranes, blades or containers: only primitive parts. No special-case logic that recognises a vehicle shape.",
+    "Keep the Phase A race, lab, workshop tools and persistence working; do not reset existing saves (migrate save schema if changed).",
+    "Do not change the drawing visual style or work on scenery/backgrounds; presentation polish is a later phase.",
     "Edit source files with structured write/edit tools; if a shell-based edit fails on quoting once, switch to file-writing tools.",
-    "Do not commit node_modules or .godot/. Do not push.",
-    "Use only Godot built-in physics (GodotPhysics2D)."
+    "Do not commit or push."
   ],
   "startingPoints": [
-    "docs-design/BRIEF.md",
-    "DESIGN_DECISIONS.md",
-    "package.json",
-    "tools/run-godot.js"
+    "vehicle/vehicle_design.gd",
+    "vehicle/vehicle_builder.gd",
+    "vehicle/vehicle_rig.gd",
+    "world/drive_session.gd",
+    "ui/app.gd",
+    "ui/design_canvas.gd",
+    "ui/workshop.gd",
+    "vehicle/save_store.gd",
+    "tests/run_tests.gd"
   ],
   "validation": [
     "npm run import",
@@ -37,13 +40,13 @@
   ],
   "behavioralAcceptance": {
     "owner": "controller",
-    "description": "Claude launches the game, draws a vehicle, drives the race, and inspects screenshots."
+    "description": "Claude captures screenshots of each mission and drives them via tests/capture.gd."
   },
   "category": "game-feature",
   "complexity": "hard",
-  "bounded": false,
-  "exploration": "none",
+  "bounded": true,
+  "exploration": "local",
   "risk": "medium",
   "expectedCost": "large",
-  "composition": "phased: Phase A foundation now; Phase B missions 2-5/cargo/hinges and Phase C history/polish follow sequentially because they touch the same files. Design decisions already frozen in DESIGN_DECISIONS.md."
+  "composition": "phased: Phase B follows Phase A (same files); Phase C presentation/history/lab tests follows."
 }
