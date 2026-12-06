@@ -3,3 +3,5 @@ build/
 node_modules/
 .ai/runs/
 *.tmp
+.ai/*-result.json
+.ai/*-stderr.txt
