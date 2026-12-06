@@ -3,11 +3,20 @@ extends Node2D
 var flat := false
 var road_points := PackedVector2Array()
 var end_x := 120100
+var objects: Array = []
 
 func height_at(x: float) -> float:
 	if flat:
 		return 420.0
 	return 420.0 - 20.0 * sin(maxf(0.0, x - 1800.0) / 2400.0) - 12.0 * sin(maxf(0.0, x - 5000.0) / 1300.0)
+
+## Same spawn contract as mission levels: rest the design's bounding box just above the road.
+func spawn_position(design: Dictionary, x: float = 200.0) -> Vector2:
+	var bounds: Rect2 = VehicleDesign.stats(design).bounds
+	var highest := INF
+	for sample in range(int(floor((x + bounds.position.x * 50.0) / 5.0)), int(ceil((x + bounds.end.x * 50.0) / 5.0)) + 1):
+		highest = minf(highest, height_at(float(sample) * 5.0))
+	return Vector2(x, highest - bounds.end.y * 50.0 - 4.0)
 
 func _ready() -> void:
 	end_x = 500100 if flat else 120100

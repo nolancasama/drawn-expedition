@@ -1,13 +1,18 @@
 extends Node2D
-## One physical world shared by the race and instrumented laboratory runs.
+## Generic mission session, also shared by instrumented laboratory runs.
 signal finished(result: Dictionary)
 signal leave_requested
 signal restart_requested
 
 const Builder = preload("res://vehicle/vehicle_builder.gd")
 const Road = preload("res://world/test_road.gd")
+const Missions = preload("res://missions/mission_definition.gd")
+const MECHANISM_KEYS := [[KEY_1, KEY_2], [KEY_3, KEY_4], [KEY_5, KEY_6], [KEY_Q, KEY_E], [KEY_Z, KEY_X]]
 var design: Dictionary
 var mode := "race"
+var mission_id := 1
+var mission: RefCounted
+var objectives: Dictionary = {}
 var developer := false
 var rig: Node2D
 var rival: Node2D
@@ -33,21 +38,28 @@ var lab_countdown := 1.5
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	road = Road.new()
-	road.flat = mode != "race"
+	mission = Missions.get_mission(mission_id if mission_id > 0 else 1)
+	if mode == "mission":
+		road = mission.create_level()
+	else:
+		road = Road.new()
+		road.flat = mode != "race"
 	add_child(road)
 	rig = Builder.build(design)
-	rig.position = Vector2(start_x, road.height_at(start_x) - _bottom(design) * Units.SCALE - 14.0)
+	rig.position = road.spawn_position(design, start_x) if mode == "mission" else _road_spawn(design)
 	rig.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(rig)
 	if mode == "race":
 		var opponent := RaceRules.opponent_design()
 		rival = Builder.build(opponent)
-		rival.position = Vector2(start_x, road.height_at(start_x) - _bottom(opponent) * Units.SCALE - 14.0)
+		rival.position = _road_spawn(opponent)
 		rival.modulate = Color(0.6, 0.75, 1.0, 0.55)
 		rival.z_index = -1
 		rival.process_mode = Node.PROCESS_MODE_PAUSABLE
 		add_child(rival)
+		for player_body in rig.bodies + rig.wheels:
+			for rival_body in rival.bodies + rival.wheels:
+				player_body.add_collision_exception_with(rival_body)
 	camera = Camera2D.new()
 	camera.position = rig.position + Vector2(120, -70)
 	camera.position_smoothing_enabled = true
@@ -80,8 +92,15 @@ func _ready() -> void:
 	menu.add_child(LabStyle.label("DRIVE PAUSED", 26))
 	menu.add_child(LabStyle.button("Resume", _resume))
 	menu.add_child(LabStyle.button("Restart", _restart))
-	menu.add_child(LabStyle.button("Back to workshop", _leave))
+	menu.add_child(LabStyle.button("End attempt / workshop" if mission_id == 5 else "Back to workshop", _leave))
 	queue_redraw()
+
+func _road_spawn(vehicle: Dictionary) -> Vector2:
+	var bounds: Rect2 = VehicleDesign.stats(vehicle).bounds
+	var ground: float = road.height_at(start_x)
+	for sample in range(41):
+		ground = minf(ground, road.height_at(start_x + lerpf(bounds.position.x, bounds.end.x, float(sample) / 40.0) * Units.SCALE))
+	return Vector2(start_x, ground - bounds.end.y * Units.SCALE - 2.0)
 
 func _bottom(vehicle: Dictionary) -> float:
 	var bottom := -INF
@@ -108,8 +127,10 @@ func _physics_process(delta: float) -> void:
 		hud.text = "%s • starting in %.1f" % [_mode_title(), maxf(lab_countdown, 0.0)]
 		return
 	elapsed += delta
-	var throttle := 1.0 if mode != "race" else _input_throttle()
+	var throttle := 1.0 if mode in ["acceleration", "top_speed"] else _input_throttle()
 	rig.set_controls(throttle, 1.0 if Input.is_physical_key_pressed(KEY_SPACE) else 0.0)
+	for pair in MECHANISM_KEYS.size():
+		rig.set_mechanism_input(pair, float(Input.is_physical_key_pressed(MECHANISM_KEYS[pair][1])) - float(Input.is_physical_key_pressed(MECHANISM_KEYS[pair][0])))
 	if rival != null:
 		rival.set_controls(1.0, 0.0)
 	var speed: float = absf(rig.velocity_mps().x)
@@ -132,6 +153,13 @@ func _physics_process(delta: float) -> void:
 		elif elapsed > 180.0:
 			# A completed timeout is a recorded failed attempt; no invented finish time.
 			_finish({"mission": 1, "won": false, "time": elapsed, "margin": 0.0, "timeout": true})
+	elif mode == "mission":
+		road.update_progress(rig.chassis.global_position.x, elapsed)
+		objectives = mission.evaluate(road, elapsed)
+		if objectives.get("complete", false) or objectives.get("failed", false):
+			var result := objectives.duplicate(true)
+			result.merge({"mission": mission_id, "won": objectives.get("complete", false), "time": elapsed, "vehicle_mass": rig.stats.mass, "top_speed": peak_speed, "timeout": elapsed >= road.time_limit}, true)
+			_finish(result)
 	else:
 		sample_timer += delta
 		if sample_timer >= 1.0:
@@ -153,10 +181,17 @@ func _process(delta: float) -> void:
 	var speed: float = rig.velocity_mps().x
 	var viewport_size := get_viewport_rect().size
 	var bounds: Rect2 = rig.bounds_metres()
+	if mode == "mission":
+		for object in road.objects:
+			if is_instance_valid(object) and object.global_position.distance_to(rig.chassis.global_position) < 12.0 * Units.SCALE:
+				var relative: Vector2 = (object.global_position - rig.chassis.global_position) / Units.SCALE
+				bounds = bounds.expand(relative - Vector2.ONE).expand(relative + Vector2.ONE)
 	var desired := minf(1.35, minf(viewport_size.x / (bounds.size.x * Units.SCALE + 550.0 + absf(speed) * 8.0), viewport_size.y / (bounds.size.y * Units.SCALE + 310.0)))
-	var zoom_value := clampf(desired * manual_zoom, 0.18, 2.5)
+	var zoom_value := clampf(desired * manual_zoom, 0.03, 2.5)
 	camera.zoom = camera.zoom.lerp(Vector2.ONE * zoom_value, minf(delta * 3.0, 1.0))
-	camera.position = rig.chassis.global_position + Vector2(clampf(speed * 6.0, -300, 500), -90)
+	var lookahead := Vector2(clampf(speed * 6.0, -300, 500), -90)
+	lookahead.x = clampf(lookahead.x, -viewport_size.x / zoom_value * 0.15, viewport_size.x / zoom_value * 0.15)
+	camera.position = rig.chassis.global_position + bounds.get_center() * Units.SCALE + lookahead
 	dev_hud.visible = developer
 	if developer:
 		dev_hud.text = "DEV • P pause / O step • [ ] time ×%.2f • COM + velocity + collision shapes" % Engine.time_scale
@@ -168,8 +203,16 @@ func _update_hud(speed: float, distance: float) -> void:
 		var gap: float = (rig.chassis.global_position.x - rival.chassis.global_position.x) / Units.SCALE
 		rival_info = "  |  Rival %+.1f m" % gap
 	hud.text = "%s  •  %.1f km/h  |  %.0f m  |  %.2f s  |  %.1f kW%s" % [_mode_title(), speed * 3.6, distance, elapsed, rig.power_use / 1000.0, rival_info]
+	if mode == "mission":
+		for line in objectives.get("checklist", []):
+			hud.text += "\n" + str(line)
+	var mechanism_text: String = rig.mechanism_hud()
+	if not mechanism_text.is_empty():
+		hud.text += "\n" + mechanism_text
 
 func _mode_title() -> String:
+	if mode == "mission":
+		return mission.title
 	return {"race": "THE RACE · 800 m", "acceleration": "ACCELERATION · automatic throttle", "top_speed": "TOP SPEED · automatic throttle"}.get(mode, mode)
 
 func _finish(result: Dictionary) -> void:
@@ -220,6 +263,11 @@ func _restart() -> void:
 func _leave() -> void:
 	get_tree().paused = false
 	Engine.time_scale = 1.0
+	if mode == "mission" and mission_id == 5 and not complete:
+		var result: Dictionary = mission.evaluate(road, elapsed)
+		result.merge({"mission": 5, "won": false, "complete": false, "time": elapsed, "abandoned": true}, true)
+		_finish(result)
+		return
 	leave_requested.emit()
 
 func _draw() -> void:

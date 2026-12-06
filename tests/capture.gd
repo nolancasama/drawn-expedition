@@ -35,6 +35,11 @@ func _run() -> void:
 	root.add_child(app)
 	await _wait(0.5)
 	var main: Node = app if app.has_method("_show_map") else app.find_child("*", true, false)
+	var mode: String = OS.get_cmdline_user_args()[1] if OS.get_cmdline_user_args().size() > 1 else "core"
+	if mode == "missions":
+		await _missions(main)
+		quit(0)
+		return
 	await _shot("01_map")
 	main._show_workshop()
 	await _wait(0.5)
@@ -54,3 +59,26 @@ func _run() -> void:
 	await _shot("07_race_42s")
 	_key(KEY_D, false)
 	quit(0)
+
+## Visit Missions 2-5 with developer unlocks: start frame, then a throttle run.
+func _missions(main: Node) -> void:
+	main.developer = true
+	main._show_map()
+	await _wait(0.3)
+	await _shot("m_map")
+	for id in range(2, 6):
+		main.active_mission = id
+		main._start_drive("mission")
+		await _wait(1.2)
+		await _shot("m%d_start" % id)
+		var session: Node = main.screen
+		if session.camera != null:
+			session.manual_zoom = 0.35
+		await _wait(1.0)
+		await _shot("m%d_overview" % id)
+		session.manual_zoom = 1.0
+		_key(KEY_D, true)
+		await _wait(7.0)
+		await _shot("m%d_drive" % id)
+		_key(KEY_D, false)
+		await _wait(0.2)

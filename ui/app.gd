@@ -4,9 +4,11 @@ const Workshop = preload("res://ui/workshop.gd")
 const Session = preload("res://world/drive_session.gd")
 const WindTunnel = preload("res://ui/wind_tunnel.gd")
 const Forces = preload("res://physics/vehicle_forces.gd")
+const Missions = preload("res://missions/mission_definition.gd")
 var screen: Node
 var developer := false
 var active_mode := "race"
+var active_mission := 1
 var save_notice: Label
 
 func _ready() -> void:
@@ -20,6 +22,9 @@ func _input(event: InputEvent) -> void:
 		developer = not developer
 		if screen != null and screen.get_script() == Session:
 			screen.developer = developer
+		elif screen != null and screen.get_script() == Workshop:
+			screen.developer = developer
+			screen.refresh_unlocks()
 		elif screen != null and screen.name == "CampaignMap":
 			_show_map()
 		get_viewport().set_input_as_handled()
@@ -78,27 +83,34 @@ func _show_map() -> void:
 		contents.add_child(LabStyle.label("%02d  %s" % [index + 1, "●" if unlocked else "○"], 28))
 		var titles := ["THE RACE", "SUPPLY\nDELIVERY", "ROADSIDE\nCOLLECTION", "MOUNTAIN\nEXPEDITION", "COMBINED\nEXPEDITION"]
 		contents.add_child(LabStyle.label(titles[index], 20))
-		var preview := LabStyle.paragraph(RaceRules.PREVIEWS[index])
+		var definition = Missions.get_mission(index + 1)
+		var preview := LabStyle.paragraph(definition.briefing)
 		preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		contents.add_child(preview)
-		if index == 0:
-			var best: Dictionary = SaveStore.data.best_results.get("1", {})
-			contents.add_child(LabStyle.label("No recorded finish" if best.is_empty() else "%s · %.2f s" % ["Won" if best.get("won", false) else "Attempt", best.get("time", 0.0)]))
-			contents.add_child(LabStyle.button("Prepare vehicle", _show_workshop))
-		else:
-			contents.add_child(LabStyle.label("UNLOCKED · Phase B" if unlocked else "LOCKED · Phase B", 14))
-	column.add_child(LabStyle.paragraph("Mission 1: reach the 800 m finish before the blue rival. Win to open the next checkpoint.\nMissions 2–5 are route previews for Phase B."))
+		var best: Dictionary = SaveStore.data.best_results.get(str(index + 1), {})
+		contents.add_child(LabStyle.label("No recorded finish" if best.is_empty() else "%s · %.2f s" % ["Complete" if best.get("won", false) else "Attempt", best.get("time", 0.0)], 14))
+		var prepare := LabStyle.button("Prepare vehicle" if unlocked else "Locked", _prepare_mission.bind(index + 1))
+		prepare.disabled = not unlocked
+		prepare.tooltip_text = "Complete the previous mission to unlock." if not unlocked else definition.briefing
+		contents.add_child(prepare)
+	column.add_child(LabStyle.paragraph("Complete each mission to open the next checkpoint. Your vehicle and history carry forward.\nHinges and springs unlock after Supply Delivery; powered hinges are available from Mission 3."))
 	if developer:
-		column.add_child(LabStyle.label("DEVELOPER MODE • All mission previews unlocked", 16))
+		column.add_child(LabStyle.label("DEVELOPER MODE • All missions and components unlocked", 16))
+
+func _prepare_mission(id: int) -> void:
+	active_mission = id
+	_show_workshop()
 
 func _show_workshop() -> void:
 	_clear()
 	var workshop := Workshop.new()
+	workshop.developer = developer
+	workshop.mission_id = active_mission
 	workshop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	workshop.setup(SaveStore.data.design)
 	workshop.drive_requested.connect(func(design: Dictionary):
 		SaveStore.set_design(design)
-		_start_drive("race"))
+		_start_drive("race" if active_mission == 1 else "mission"))
 	workshop.test_requested.connect(func(design: Dictionary):
 		SaveStore.set_design(design)
 		_show_lab())
@@ -174,6 +186,7 @@ func _start_drive(mode: String) -> void:
 	var session := Session.new()
 	session.design = VehicleDesign.clone(SaveStore.data.design)
 	session.mode = mode
+	session.mission_id = active_mission if mode in ["race", "mission"] else 0
 	session.developer = developer
 	session.finished.connect(_on_finished)
 	session.leave_requested.connect(_show_workshop)
@@ -186,17 +199,21 @@ func _on_finished(result: Dictionary) -> void:
 	call_deferred("_show_results", result)
 
 func _show_results(result: Dictionary) -> void:
-	if active_mode == "race":
+	if active_mode in ["race", "mission"]:
 		SaveStore.complete_mission(result)
-		var title := "RACE WON" if result.won else "RACE LOST"
-		var text := "Finish time %.2f s  •  Margin %+.2f s" % [result.time, result.margin]
+		var title := "MISSION COMPLETE" if result.won else "MISSION INCOMPLETE"
+		var text := "%s • %.2f s" % [Missions.get_mission(active_mission).title, result.time]
+		if active_mode == "race":
+			text += " • Margin %+.2f s" % result.margin
 		if result.get("timeout", false):
-			text = "180 s limit reached. Return to the workshop to tune your vehicle."
+			text += " • Time limit reached"
 		var column := _page(title, text)
 		column.add_child(LabStyle.label(SaveStore.data.design.name, 28))
-		column.add_child(LabStyle.paragraph("Mission 2 checkpoint unlocked. Its cargo challenge arrives in Phase B." if result.won else "Try reducing mass, increasing engine power, or tuning wheel radius and traction in the workshop."))
+		column.add_child(LabStyle.paragraph("Next checkpoint unlocked." if result.won and active_mission < 5 else "Expedition complete!" if result.won else "Return to the workshop or retry with this vehicle."))
+		column.add_child(LabStyle.label("OPTIONAL RATINGS", 20))
+		column.add_child(LabStyle.paragraph("Time %.2f s • Delivered %d • Vehicle mass %.1f kg" % [result.time, result.get("delivered", 0), VehicleDesign.stats(SaveStore.data.design).mass]))
 		column.add_child(LabStyle.paragraph("Your exact vehicle and this attempt have been saved in Vehicle history."))
-		column.add_child(LabStyle.button("Retry The Race", func(): _start_drive("race")))
+		column.add_child(LabStyle.button("Retry mission", func(): _start_drive(active_mode)))
 		column.add_child(LabStyle.button("Return to workshop", _show_workshop))
 		column.add_child(LabStyle.button("Campaign map", _show_map))
 	else:

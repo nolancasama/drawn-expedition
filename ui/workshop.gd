@@ -20,6 +20,9 @@ var color_picker: ColorPickerButton
 var material_picker: OptionButton
 var pending_design: Dictionary = {}
 var autosave: Timer
+var developer := false
+var mission_id := 1
+var mechanism_buttons: Dictionary = {}
 
 func setup(design: Dictionary) -> void:
 	pending_design = VehicleDesign.clone(design)
@@ -27,6 +30,7 @@ func setup(design: Dictionary) -> void:
 		canvas.setup(pending_design)
 		_sync_identity()
 		_refresh_history()
+		refresh_unlocks()
 		canvas.call_deferred("fit_vehicle")
 
 func _ready() -> void:
@@ -52,7 +56,7 @@ func _ready() -> void:
 	test_button = _button(heading, "Test lab", func():
 		SaveStore.set_design(canvas.design)
 		test_requested.emit(VehicleDesign.clone(canvas.design)))
-	drive_button = _button(heading, "Drive: The Race", func():
+	drive_button = _button(heading, "Drive mission", func():
 		SaveStore.set_design(canvas.design)
 		drive_requested.emit(VehicleDesign.clone(canvas.design)))
 	var toolbar := HFlowContainer.new()
@@ -64,11 +68,13 @@ func _ready() -> void:
 	add_child(autosave)
 	autosave.timeout.connect(func(): SaveStore.set_design(canvas.design))
 	var group := ButtonGroup.new()
-	for item in [["Select / Move", "select"], ["Freehand", "draw"], ["Polygon", "polygon"], ["Vertices", "vertex"], ["Rotate", "rotate"], ["Scale", "scale"], ["Erase", "erase"], ["Wheel +", "wheel"], ["Engine +", "engine"]]:
+	for item in [["Select / Move", "select"], ["Freehand", "draw"], ["Polygon", "polygon"], ["Vertices", "vertex"], ["Rotate", "rotate"], ["Scale", "scale"], ["Erase", "erase"], ["Wheel +", "wheel"], ["Engine +", "engine"], ["Hinge +", "hinge"], ["Powered hinge +", "powered_hinge"], ["Spring +", "spring"]]:
 		var button := _button(toolbar, item[0], canvas.set_tool.bind(item[1]))
 		button.toggle_mode = true
 		button.button_group = group
 		button.button_pressed = item[1] == "select"
+		if item[1] in CanvasScript.MECHANISMS:
+			mechanism_buttons[item[1]] = button
 	_button(toolbar, "Undo", canvas.undo)
 	_button(toolbar, "Redo", canvas.redo)
 	_button(toolbar, "Duplicate", canvas.duplicate_selected)
@@ -113,7 +119,7 @@ func _ready() -> void:
 	material_row.add_child(material_picker)
 	material_picker.item_selected.connect(func(index: int):
 		canvas.selected_material = material_picker.get_item_text(index)
-		if canvas.selected >= 0 and canvas.design.parts[canvas.selected].kind != "engine":
+		if canvas.selected >= 0 and canvas.design.parts[canvas.selected].kind in ["shape", "wheel"]:
 			canvas.set_property_value("material", canvas.selected_material))
 	var brush_row := HBoxContainer.new()
 	side.add_child(brush_row)
@@ -152,7 +158,21 @@ func _ready() -> void:
 	canvas.setup(pending_design)
 	_sync_identity()
 	_refresh_history()
+	refresh_unlocks()
 	canvas.call_deferred("fit_vehicle")
+
+func refresh_unlocks() -> void:
+	if not is_instance_valid(drive_button):
+		return
+	var titles := ["The Race", "Supply Delivery", "Roadside Collection", "Mountain Expedition", "Combined Expedition"]
+	drive_button.text = "Drive: " + titles[clampi(mission_id - 1, 0, 4)]
+	var mechanisms_unlocked: bool = developer or SaveStore.data.get("unlocked_missions", [1]).has(3)
+	for kind in mechanism_buttons:
+		var button: Button = mechanism_buttons[kind]
+		button.disabled = not mechanisms_unlocked
+		button.tooltip_text = ("Available from Mission 3. Complete Mission 2 to unlock." if kind == "powered_hinge" else "Complete Mission 2 to unlock hinges and springs.") if button.disabled else ("Choose two shapes, then a pin position." if kind != "spring" else "Choose an anchor on each of two separate rigid groups; pair with a hinge.")
+	if not mechanisms_unlocked and canvas.tool in CanvasScript.MECHANISMS:
+		canvas.set_tool("select")
 
 func _button(parent: Node, text: String, action: Callable) -> Button:
 	var button := Button.new()
@@ -225,8 +245,45 @@ func _selection_changed(index: int) -> void:
 		_number("Power (W)", "max_power", 1000, 200000, 1000, part)
 		_number("Torque (N·m)", "max_torque", 10, 1500, 10, part)
 		_number("Mass (kg)", "mass", 20, 400, 5, part)
+	elif part.kind in CanvasScript.MECHANISMS:
+		_label(properties, "Shape %d <-> Shape %d\nSeparate rigid bodies; pin/anchor in metres." % [int(part.get("shape_a", -1)) + 1, int(part.get("shape_b", -1)) + 1], 12)
+		if part.kind == "powered_hinge":
+			var keys := OptionButton.new()
+			for pair in CanvasScript.KEY_PAIRS:
+				keys.add_item(pair)
+			keys.select(clampi(int(part.get("key_pair", 0)), 0, 4))
+			properties.add_child(keys)
+			keys.item_selected.connect(func(value: int): canvas.set_property_value("key_pair", value))
+			_number("Max torque (N m)", "max_torque", 1, 5000, 10, part)
+			_number("Speed (rad/s)", "angular_speed", 0.05, 4, 0.05, part)
+			_label(properties, "Consumes engine power. Released keys hold the joint with bounded torque.", 12).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			var limits := CheckBox.new()
+			limits.text = "Enable angle limits"
+			limits.button_pressed = part.get("limits_enabled", false)
+			properties.add_child(limits)
+			limits.toggled.connect(func(value: bool): canvas.set_property_value("limits_enabled", value))
+			_angle_number("Lower angle (deg)", "lower_angle", part, -PI * 0.5)
+			_angle_number("Upper angle (deg)", "upper_angle", part, PI * 0.5)
+		elif part.kind == "spring":
+			_number("Stiffness (N/m)", "stiffness", 10, 100000, 100, part)
+			_number("Damping (N s/m)", "damping", 0, 20000, 10, part)
+			_number("Rest length (m)", "rest_length", 0.05, 20, 0.05, part)
+			_label(properties, "A spring supplies force along its length. Use a hinge to constrain travel.", 12).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	else:
 		_label(properties, "%d vertices · rigidly fused\nSelect Vertices to reshape the outline." % part.get("points", []).size(), 13)
+
+func _angle_number(caption: String, key: String, part: Dictionary, default_value: float) -> void:
+	var row := HBoxContainer.new()
+	properties.add_child(row)
+	_label(row, caption, 12).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var spin := SpinBox.new()
+	spin.min_value = -180
+	spin.max_value = 180
+	spin.step = 5
+	spin.value = rad_to_deg(float(part.get(key, default_value)))
+	spin.custom_minimum_size.x = 108
+	row.add_child(spin)
+	spin.value_changed.connect(func(value: float): canvas.set_property_value(key, deg_to_rad(value)))
 
 func _number(caption: String, key: String, minimum: float, maximum: float, increment: float, part: Dictionary) -> void:
 	var row := HBoxContainer.new()

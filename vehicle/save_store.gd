@@ -9,7 +9,7 @@ func _ready() -> void:
 	load_save()
 
 func _default() -> Dictionary:
-	return {"design": Design.starter(), "unlocked_missions": [1], "best_results": {}, "history": [], "lab_results": {}}
+	return {"schema_version": 2, "design": Design.starter(), "unlocked_missions": [1], "best_results": {}, "history": [], "lab_results": {}}
 
 func _number(value: Variant) -> bool:
 	return (value is int or value is float) and is_finite(float(value))
@@ -43,6 +43,19 @@ func _design_schema(value: Variant) -> bool:
 				for key in ["max_power", "max_torque", "mass"]:
 					if not _number(part.get(key)):
 						return false
+			"hinge", "powered_hinge", "spring":
+				if not _position(part.get("position")):
+					return false
+				for key in ["shape_a", "shape_b"]:
+					if not _number(part.get(key)) or float(part[key]) != floorf(float(part[key])):
+						return false
+				if part.kind == "spring" and not _position(part.get("end")):
+					return false
+				for key in ["max_torque", "angular_speed", "key_pair", "lower_angle", "upper_angle", "stiffness", "damping", "rest_length"]:
+					if part.has(key) and not _number(part[key]):
+						return false
+				if part.has("limits_enabled") and not part.limits_enabled is bool:
+					return false
 			_:
 				return false
 	return true
@@ -101,16 +114,21 @@ func _serial_stats(values: Dictionary) -> Dictionary:
 			result.erase(key)
 	return result
 
-func complete_mission(result: Dictionary) -> void:
+func complete_mission(result: Dictionary, path: String = SAVE_PATH) -> void:
 	var mission := int(result.get("mission", 1))
 	var key := str(mission)
 	var previous: Dictionary = data.best_results.get(key, {})
 	if previous.is_empty() or (bool(result.get("won", false)) and not bool(previous.get("won", false))) or (bool(result.get("won", false)) == bool(previous.get("won", false)) and float(result.get("time", INF)) < float(previous.get("time", INF))):
 		data.best_results[key] = result.duplicate(true)
-	if bool(result.get("won", false)) and mission == 1 and not data.unlocked_missions.has(2):
-		data.unlocked_missions.append(2)
+	var completed := bool(result.get("complete", result.get("won", false)))
+	if completed and mission < 5 and not data.unlocked_missions.has(mission + 1):
+		data.unlocked_missions.append(mission + 1)
+	# The vehicle timeline records completed missions only; failed attempts live in best_results.
+	if not completed:
+		save(path)
+		return
 	data.history.append({"design": Design.clone(data.design), "stats": _serial_stats(Design.stats(data.design)), "mission": mission, "result": result.duplicate(true), "lab_results": data.lab_results.duplicate(true), "timestamp": Time.get_datetime_string_from_system(true)})
-	save()
+	save(path)
 
 func load_snapshot(index: int) -> bool:
 	if index < 0 or index >= data.history.size():

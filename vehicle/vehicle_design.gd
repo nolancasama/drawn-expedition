@@ -10,6 +10,8 @@ const MATERIALS := {
 	"Rubber": {"density": 1100.0, "friction": 1.25},
 }
 const CONNECTION_TOLERANCE := 0.04
+const KEY_PAIRS := ["1/2", "3/4", "5/6", "Q/E", "Z/X"]
+const MECHANISMS := ["hinge", "powered_hinge", "spring"]
 
 static func starter() -> Dictionary:
 	return {"name": "Woodland Cart", "color": "5bb8caff", "parts": [
@@ -67,7 +69,94 @@ static func part_mass(part: Dictionary) -> float:
 			return maxf(4.0, PI * pow(float(part.get("radius", 0.45)), 2.0) * WIDTH * 0.08 * density)
 		"engine":
 			return float(part.get("mass", 45.0))
+		"hinge", "powered_hinge", "spring":
+			return 8.0 if part.get("kind") == "powered_hinge" else 2.0
 	return 0.0
+
+static func groups(design: Dictionary) -> Array:
+	# An explicit joint is a cut in the weld graph, including indirect weld paths.
+	# Unconstrained touching panels retain Phase A's rigid fusion behaviour.
+	var parts: Array = design.get("parts", [])
+	var result: Array = []
+	var cuts: Array = []
+	for index in parts.size():
+		if parts[index].get("kind") == "shape":
+			result.append([index])
+		elif parts[index].get("kind") in MECHANISMS:
+			cuts.append([int(parts[index].get("shape_a", -1)), int(parts[index].get("shape_b", -1))])
+	var changed := true
+	while changed:
+		changed = false
+		for a in result.size():
+			for b in range(a + 1, result.size()):
+				var forbidden := false
+				for cut in cuts:
+					if (result[a].has(cut[0]) and result[b].has(cut[1])) or (result[a].has(cut[1]) and result[b].has(cut[0])):
+						forbidden = true
+				if forbidden:
+					continue
+				var touches := false
+				for i in result[a]:
+					for j in result[b]:
+						if touching(polygon(parts[i]), polygon(parts[j])):
+							touches = true
+				if touches:
+					result[a].append_array(result[b])
+					result.remove_at(b)
+					changed = true
+					break
+			if changed:
+				break
+	return result
+
+static func group_for_part(design: Dictionary, index: int, body_groups: Array = []) -> int:
+	var parts: Array = design.get("parts", [])
+	if index < 0 or index >= parts.size():
+		return -1
+	if body_groups.is_empty():
+		body_groups = groups(design)
+	var part: Dictionary = parts[index]
+	var mount := int(part.get("mount_shape", part.get("shape_a", index)))
+	for group_index in body_groups.size():
+		if body_groups[group_index].has(mount):
+			return group_index
+	var position := point(part.get("position", [0.0, 0.0]))
+	var nearest := INF
+	var found := -1
+	for group_index in body_groups.size():
+		for shape_index in body_groups[group_index]:
+			var distance := distance_to_polygon(position, polygon(parts[shape_index]))
+			if distance < nearest:
+				nearest = distance
+				found = group_index
+	return found
+
+static func group_stats(design: Dictionary, group_index: int, body_groups: Array = []) -> Dictionary:
+	if body_groups.is_empty():
+		body_groups = groups(design)
+	var items: Array = []
+	var mass_value := 0.0
+	var weighted := Vector2.ZERO
+	var parts: Array = design.get("parts", [])
+	for index in parts.size():
+		var part: Dictionary = parts[index]
+		if part.get("kind") == "wheel" or group_for_part(design, index, body_groups) != group_index:
+			continue
+		var mass_part := part_mass(part)
+		var center := point(part.get("position", [0.0, 0.0]))
+		var moment := mass_part * 0.08
+		if part.get("kind") == "shape":
+			var properties := _shell_properties(part)
+			center = properties.com
+			moment = properties.inertia
+		mass_value += mass_part
+		weighted += mass_part * center
+		items.append({"mass": mass_part, "center": center, "moment": moment})
+	var com := weighted / maxf(mass_value, 0.001)
+	var inertia := 0.0
+	for item in items:
+		inertia += item.moment + item.mass * item.center.distance_squared_to(com)
+	return {"mass": mass_value, "com": com, "inertia": inertia}
 
 static func self_intersects(poly: PackedVector2Array) -> bool:
 	for i in poly.size():
@@ -141,11 +230,31 @@ static func validate(design: Dictionary) -> Dictionary:
 				engines += 1
 				if float(part.get("mass", 0.0)) < 5.0 or float(part.get("max_power", 0.0)) <= 0.0 or float(part.get("max_power", 0.0)) > 200000.0 or float(part.get("max_torque", 0.0)) <= 0.0 or float(part.get("max_torque", 0.0)) > 3000.0:
 					reason = "Engine needs positive power/torque and at least 5 kg mass."
+			"hinge", "powered_hinge", "spring":
+				var a := int(part.get("shape_a", -1))
+				var b := int(part.get("shape_b", -1))
+				if a < 0 or b < 0 or a >= parts.size() or b >= parts.size() or a == b:
+					reason = "Joint must connect two different shapes."
+				elif parts[a].get("kind") != "shape" or parts[b].get("kind") != "shape":
+					reason = "Joint endpoints must reference shapes."
+				if part.kind == "powered_hinge":
+					if int(part.get("key_pair", 0)) < 0 or int(part.get("key_pair", 0)) >= KEY_PAIRS.size():
+						reason = "Choose an available motor key pair."
+					if not is_finite(float(part.get("max_torque", 300.0))) or float(part.get("max_torque", 300.0)) < 1.0 or float(part.get("max_torque", 300.0)) > 5000.0 or not is_finite(float(part.get("angular_speed", 0.8))) or float(part.get("angular_speed", 0.8)) < 0.05 or float(part.get("angular_speed", 0.8)) > 5.0:
+						reason = "Motor torque must be 1–5000 N·m and speed 0.05–5 rad/s."
+					if bool(part.get("limits_enabled", false)) and (not is_finite(float(part.get("lower_angle", -PI))) or not is_finite(float(part.get("upper_angle", PI))) or float(part.get("lower_angle", -PI)) >= float(part.get("upper_angle", PI))):
+						reason = "Motor lower angle must be below upper angle."
+				if part.kind == "spring":
+					var end: Array = part.get("end", [])
+					if end.size() != 2 or not point(end).is_finite():
+						reason = "Spring needs a finite second anchor."
+					if not is_finite(float(part.get("stiffness", 3000.0))) or float(part.get("stiffness", 3000.0)) < 10.0 or float(part.get("stiffness", 3000.0)) > 200000.0 or not is_finite(float(part.get("damping", 300.0))) or float(part.get("damping", 300.0)) < 0.0 or not is_finite(float(part.get("rest_length", 1.0))) or float(part.get("rest_length", 1.0)) < 0.02:
+						reason = "Spring needs positive stiffness/rest length and nonnegative damping."
 			_:
-				reason = "This part type is not available in Phase A."
-		if part.get("kind", "") != "engine" and not MATERIALS.has(part.get("material", "")):
+				reason = "Unknown part type."
+		if part.get("kind", "") in ["shape", "wheel"] and not MATERIALS.has(part.get("material", "")):
 			reason = "Choose a supported material."
-		if part.get("kind", "") in ["wheel", "engine"]:
+		if part.get("kind", "") in ["wheel", "engine", "hinge", "powered_hinge", "spring"]:
 			var pos: Array = part.get("position", [])
 			if pos.size() != 2 or not point(pos).is_finite() or point(pos).abs().x > 40.0 or point(pos).abs().y > 40.0:
 				reason = "Component needs a valid position within 40 m."
@@ -154,28 +263,44 @@ static func validate(design: Dictionary) -> Dictionary:
 	if shapes.is_empty():
 		errors.append("Draw at least one valid chassis shape.")
 	else:
-		var connected: Array[int] = [shapes[0]]
+		var body_groups := groups(design)
+		var connected: Array[int] = [0]
 		var changed := true
 		while changed:
 			changed = false
-			for i in shapes:
-				if connected.has(i):
+			for i in parts.size():
+				var joint: Dictionary = parts[i]
+				if invalid.has(i) or joint.get("kind") not in MECHANISMS:
 					continue
-				for j in connected:
-					if touching(polygon(parts[i]), polygon(parts[j])):
-						connected.append(i)
-						changed = true
-						break
-		for i in shapes:
-			if not connected.has(i):
-				invalid[i] = "Shape must touch the chassis."
+				var a := group_for_part(design, int(joint.shape_a), body_groups)
+				var b := group_for_part(design, int(joint.shape_b), body_groups)
+				if a == b:
+					invalid[i] = "Joint endpoints must belong to different rigid groups."
+					continue
+				var anchor := point(joint.position)
+				var end := point(joint.get("end", joint.position)) if joint.kind == "spring" else anchor
+				if distance_to_polygon(anchor, polygon(parts[int(joint.shape_a)])) > 0.15 or distance_to_polygon(end, polygon(parts[int(joint.shape_b)])) > 0.15:
+					invalid[i] = "Joint anchors must sit on their referenced shapes."
+					continue
+				if connected.has(a) and not connected.has(b):
+					connected.append(b)
+					changed = true
+				elif connected.has(b) and not connected.has(a):
+					connected.append(a)
+					changed = true
+		for group_index in body_groups.size():
+			if not connected.has(group_index):
+				for i in body_groups[group_index]:
+					invalid[i] = "Shape group must connect through a hinge or spring."
 		for i in parts.size():
 			var part: Dictionary = parts[i]
 			if invalid.has(i) or part.get("kind", "") not in ["wheel", "engine"]:
 				continue
 			var nearest := INF
-			for j in connected:
-				nearest = minf(nearest, distance_to_polygon(point(part.position), polygon(parts[j])))
+			var mounted_group := group_for_part(design, i, body_groups)
+			if mounted_group >= 0:
+				for j in body_groups[mounted_group]:
+					nearest = minf(nearest, distance_to_polygon(point(part.position), polygon(parts[j])))
 			var reach := CONNECTION_TOLERANCE
 			if part.kind == "wheel":
 				reach += float(part.radius) + float(part.get("travel", 0.3)) * 0.5
@@ -246,6 +371,7 @@ static func stats(design: Dictionary) -> Dictionary:
 	var nose: Array[Vector2] = []
 	var tail: Array[Vector2] = []
 	var raw_body_mass := 0.0
+	var body_groups := groups(design)
 	for part in design.get("parts", []):
 		if part.kind != "wheel":
 			raw_body_mass += part_mass(part)
@@ -268,7 +394,9 @@ static func stats(design: Dictionary) -> Dictionary:
 			position = point(part.get("position", [0.0, 0.0]))
 			if part.kind == "wheel":
 				var radius := float(part.radius)
-				mass_value = maxf(mass_value, raw_body_mass / 30.0)
+				var group_index := group_for_part(design, design.parts.find(part), body_groups)
+				var mount_mass := float(group_stats(design, group_index, body_groups).mass) if group_index >= 0 else raw_body_mass
+				mass_value = maxf(mass_value, mount_mass / 30.0)
 				local_inertia = mass_value * radius * radius * 0.5
 				min_corner = min_corner.min(position - Vector2.ONE * radius)
 				max_corner = max_corner.max(position + Vector2.ONE * radius)

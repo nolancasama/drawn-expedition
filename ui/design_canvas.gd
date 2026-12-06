@@ -23,6 +23,10 @@ var last_erase := Vector2.INF
 var invalid_parts: Dictionary = {}
 var mouse_world := Vector2.ZERO
 var panning := false
+var mechanism_shapes: Array[int] = []
+var mechanism_anchors: Array[Vector2] = []
+const MECHANISMS := ["hinge", "powered_hinge", "spring"]
+const KEY_PAIRS := ["1 / 2", "3 / 4", "5 / 6", "Q / E", "Z / X"]
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -36,6 +40,8 @@ func setup(value: Dictionary, remember := false) -> void:
 	design = VehicleDesign.clone(value)
 	selected = -1
 	stroke.clear()
+	mechanism_shapes.clear()
+	mechanism_anchors.clear()
 	refresh()
 	selection_changed.emit(selected)
 
@@ -69,8 +75,10 @@ func set_design_property(key: String, value: Variant) -> void:
 func set_tool(value: String) -> void:
 	tool = value
 	stroke.clear()
+	mechanism_shapes.clear()
+	mechanism_anchors.clear()
 	dragging = false
-	message_changed.emit({"draw": "Drag a closed outline; release to close.", "polygon": "Click vertices. Enter or double-click closes. Esc cancels.", "vertex": "Select a shape, then drag its vertices.", "erase": "Drag to subtract circles; use the brush radius control.", "rotate": "Drag around the selected part's center to rotate.", "scale": "Drag away from the selected part's center to scale.", "wheel": "Click to place a driven wheel; Select moves it.", "engine": "Click inside a shape to place an engine."}.get(tool, "Click a part and drag to move. Mouse wheel zooms; middle-drag pans."))
+	message_changed.emit({"draw": "Drag a closed outline; release to close.", "polygon": "Click vertices. Enter or double-click closes. Esc cancels.", "vertex": "Select a shape, then drag its vertices.", "erase": "Drag to subtract circles; use the brush radius control.", "rotate": "Drag around the selected part's center to rotate.", "scale": "Drag away from the selected part's center to scale.", "wheel": "Click to place a driven wheel; Select moves it.", "engine": "Click inside a shape to place an engine.", "hinge": "Click shape A, then shape B, then a shared hinge pin position. The joint separates the two rigid groups.", "powered_hinge": "Click shape A, then shape B, then the motor pin position. Select it to set keys and torque.", "spring": "Click an anchor on shape A, then an anchor on a different rigid group. Pair with a hinge to constrain travel."}.get(tool, "Click a part and drag to move. Mouse wheel zooms; middle-drag pans."))
 	queue_redraw()
 
 func undo() -> void:
@@ -79,6 +87,8 @@ func undo() -> void:
 	redo_stack.append(VehicleDesign.clone(design))
 	design = undo_stack.pop_back()
 	selected = -1
+	mechanism_shapes.clear()
+	mechanism_anchors.clear()
 	refresh()
 	selection_changed.emit(selected)
 
@@ -88,6 +98,8 @@ func redo() -> void:
 	undo_stack.append(VehicleDesign.clone(design))
 	design = redo_stack.pop_back()
 	selected = -1
+	mechanism_shapes.clear()
+	mechanism_anchors.clear()
 	refresh()
 	selection_changed.emit(selected)
 
@@ -95,7 +107,7 @@ func delete_selected() -> void:
 	if selected < 0:
 		return
 	remember_state()
-	design.parts.remove_at(selected)
+	_remove_parts([selected])
 	selected = -1
 	refresh()
 	selection_changed.emit(selected)
@@ -121,6 +133,8 @@ func fit_vehicle() -> void:
 			var radius := float(part.get("radius", 0.3))
 			points.append(p - Vector2.ONE * radius)
 			points.append(p + Vector2.ONE * radius)
+			if part.kind == "spring":
+				points.append(_spring_end(part))
 	if points.is_empty():
 		return
 	var bounds := Rect2(points[0], Vector2.ZERO)
@@ -152,6 +166,8 @@ func _input(event: InputEvent) -> void:
 			_finish_shape(stroke)
 		elif event.keycode == KEY_ESCAPE:
 			stroke.clear()
+			mechanism_shapes.clear()
+			mechanism_anchors.clear()
 			dragging = false
 			queue_redraw()
 
@@ -200,6 +216,8 @@ func _begin(point: Vector2, double_click: bool) -> void:
 		remember_state()
 		dragging = true
 		_erase(point)
+	elif tool in MECHANISMS:
+		_place_mechanism(point)
 	elif tool in ["wheel", "engine"]:
 		remember_state()
 		var part: Dictionary
@@ -228,6 +246,84 @@ func _begin(point: Vector2, double_click: bool) -> void:
 			drag_vertex = -1
 			_start_part_drag()
 	queue_redraw()
+
+func _place_mechanism(point: Vector2) -> void:
+	if mechanism_shapes.size() < 2:
+		var hit := _hit_shape(point)
+		if hit < 0 or mechanism_shapes.has(hit):
+			message_changed.emit("Choose a different drawn shape for each side of the joint.")
+			return
+		mechanism_shapes.append(hit)
+		mechanism_anchors.append(point)
+		if mechanism_shapes.size() == 1:
+			message_changed.emit("Now click shape B%s." % (" at its spring anchor" if tool == "spring" else ""))
+			return
+		if tool != "spring":
+			message_changed.emit("Click the pin position, within 0.15 m of both shapes. The joined groups remain separate bodies.")
+			return
+	var part := {"kind": tool, "shape_a": mechanism_shapes[0], "shape_b": mechanism_shapes[1], "position": [point.x, point.y]}
+	if tool == "spring":
+		var anchor: Vector2 = mechanism_anchors[0]
+		part.position = [anchor.x, anchor.y]
+		part.end = [point.x, point.y]
+		part.stiffness = 1200.0
+		part.damping = 120.0
+		part.rest_length = maxf(anchor.distance_to(point), 0.05)
+	elif tool == "powered_hinge":
+		var used: Array = []
+		for existing in design.parts:
+			if existing.kind == "powered_hinge":
+				used.append(int(existing.get("key_pair", 0)))
+		part.key_pair = 0
+		for pair in KEY_PAIRS.size():
+			if not used.has(pair):
+				part.key_pair = pair
+				break
+		part.max_torque = 250.0
+		part.angular_speed = 0.8
+		part.limits_enabled = false
+		part.lower_angle = -PI * 0.5
+		part.upper_angle = PI * 0.5
+	remember_state()
+	design.parts.append(part)
+	selected = design.parts.size() - 1
+	mechanism_shapes.clear()
+	mechanism_anchors.clear()
+	refresh()
+	selection_changed.emit(selected)
+	message_changed.emit("Joint added. Select to adjust properties; Escape cancels the next joint.")
+
+func _hit_shape(point: Vector2) -> int:
+	for i in range(design.get("parts", []).size() - 1, -1, -1):
+		if design.parts[i].kind == "shape" and Geometry2D.is_point_in_polygon(point, VehicleDesign.polygon(design.parts[i])):
+			return i
+	return -1
+
+func _remove_parts(indices: Array) -> void:
+	var mapping := {}
+	var kept: Array = []
+	# Remove joints whose shape was deleted, then rebuild indices once, including
+	# joint removals before another referenced shape in the parts array.
+	for i in design.parts.size():
+		var part: Dictionary = design.parts[i]
+		if part.kind in MECHANISMS and (indices.has(int(part.get("shape_a", -1))) or indices.has(int(part.get("shape_b", -1)))):
+			indices.append(i)
+	for i in design.parts.size():
+		if not indices.has(i):
+			mapping[i] = kept.size()
+			kept.append(design.parts[i])
+	for part in kept:
+		if part.has("mount_shape"):
+			if mapping.has(int(part.mount_shape)):
+				part.mount_shape = mapping[int(part.mount_shape)]
+			else:
+				part.erase("mount_shape")
+		if part.kind in MECHANISMS:
+			part.shape_a = mapping.get(int(part.get("shape_a", -1)), -1)
+			part.shape_b = mapping.get(int(part.get("shape_b", -1)), -1)
+	design.parts = kept
+	mechanism_shapes.clear()
+	mechanism_anchors.clear()
 
 func _start_part_drag() -> void:
 	remember_state()
@@ -296,8 +392,12 @@ func _erase(point: Vector2) -> void:
 	for i in 24:
 		circle.append(point + Vector2.from_angle(TAU * i / 24.0) * erase_radius)
 	var new_parts: Array = []
-	for part in design.parts:
+	var replacements := {}
+	for old_index in design.parts.size():
+		var part: Dictionary = design.parts[old_index]
+		replacements[old_index] = []
 		if part.kind != "shape":
+			replacements[old_index].append(new_parts.size())
 			new_parts.append(part)
 			continue
 		var original := VehicleDesign.polygon(part)
@@ -310,11 +410,42 @@ func _erase(point: Vector2) -> void:
 			pieces = _subtract_convex(original, circle)
 		for piece in pieces:
 			if piece.size() >= 3 and absf(_area(piece)) > 0.0005:
+				replacements[old_index].append(new_parts.size())
 				new_parts.append(_shape(piece, part.get("material", "Wood")))
+	for part in new_parts:
+		if part.has("mount_shape"):
+			var mount := _nearest_replacement(new_parts, replacements.get(int(part.mount_shape), []), _position(part))
+			if mount >= 0:
+				part.mount_shape = mount
+			else:
+				part.erase("mount_shape")
+		if part.kind in MECHANISMS:
+			part.shape_a = _nearest_replacement(new_parts, replacements.get(int(part.get("shape_a", -1)), []), _position(part))
+			part.shape_b = _nearest_replacement(new_parts, replacements.get(int(part.get("shape_b", -1)), []), _spring_end(part) if part.kind == "spring" else _position(part))
 	design.parts = new_parts
+	var orphaned: Array = []
+	for i in design.parts.size():
+		var part: Dictionary = design.parts[i]
+		if part.kind in MECHANISMS and (int(part.shape_a) < 0 or int(part.shape_b) < 0):
+			orphaned.append(i)
+	_remove_parts(orphaned)
 	selected = -1
 	selection_changed.emit(selected)
 	refresh()
+
+func _nearest_replacement(parts: Array, candidates: Array, anchor: Vector2) -> int:
+	var nearest := -1
+	var distance := INF
+	for index in candidates:
+		var points := VehicleDesign.polygon(parts[index])
+		if Geometry2D.is_point_in_polygon(anchor, points):
+			return int(index)
+		for i in points.size():
+			var edge_distance := anchor.distance_to(Geometry2D.get_closest_point_to_segment(anchor, points[i], points[(i + 1) % points.size()]))
+			if edge_distance < distance:
+				distance = edge_distance
+				nearest = int(index)
+	return nearest
 
 func _subtract_convex(subject: PackedVector2Array, cutter: PackedVector2Array) -> Array[PackedVector2Array]:
 	# A circle entirely inside a shape creates a hole. Store it as simple adjacent
@@ -385,7 +516,13 @@ func _shape(points: PackedVector2Array, surface: String) -> Dictionary:
 func _position(part: Dictionary) -> Vector2:
 	return Vector2(float(part.position[0]), float(part.position[1]))
 
+func _spring_end(part: Dictionary) -> Vector2:
+	var endpoint: Array = part.get("end", part.get("position", [0.0, 0.0]))
+	return Vector2(float(endpoint[0]), float(endpoint[1]))
+
 func _center(part: Dictionary) -> Vector2:
+	if part.kind == "spring":
+		return (_position(part) + _spring_end(part)) * 0.5
 	if part.kind != "shape":
 		return _position(part)
 	var points := VehicleDesign.polygon(part)
@@ -401,6 +538,9 @@ func _translate(part: Dictionary, delta: Vector2) -> void:
 			point[1] = float(point[1]) + delta.y
 	else:
 		part.position = [float(part.position[0]) + delta.x, float(part.position[1]) + delta.y]
+		if part.kind == "spring":
+			var endpoint := _spring_end(part) + delta
+			part.end = [endpoint.x, endpoint.y]
 
 func _transform(part: Dictionary, angle: float, factor: float) -> void:
 	if part.kind == "shape":
@@ -410,8 +550,21 @@ func _transform(part: Dictionary, angle: float, factor: float) -> void:
 			part.points[i] = [point.x, point.y]
 	elif part.kind == "wheel":
 		part.radius = clampf(float(part.radius) * factor, 0.2, 1.5)
+	elif part.kind == "spring":
+		var anchor := drag_center + (_position(part) - drag_center).rotated(angle) * factor
+		var endpoint := drag_center + (_spring_end(part) - drag_center).rotated(angle) * factor
+		part.position = [anchor.x, anchor.y]
+		part.end = [endpoint.x, endpoint.y]
+		part.rest_length = maxf(float(part.get("rest_length", anchor.distance_to(endpoint))) * factor, 0.05)
 
 func _hit(point: Vector2) -> int:
+	# The visible joint overlay takes priority over panels drawn after the joint.
+	for i in range(design.get("parts", []).size() - 1, -1, -1):
+		var part: Dictionary = design.parts[i]
+		if part.kind in ["hinge", "powered_hinge"] and point.distance_to(_position(part)) < 12 / zoom:
+			return i
+		if part.kind == "spring" and point.distance_to(Geometry2D.get_closest_point_to_segment(point, _position(part), _spring_end(part))) < 10 / zoom:
+			return i
 	for i in range(design.get("parts", []).size() - 1, -1, -1):
 		var part: Dictionary = design.parts[i]
 		if part.kind == "wheel" and point.distance_to(_position(part)) <= float(part.radius):
@@ -474,6 +627,43 @@ func _draw() -> void:
 		if invalid:
 			var reason: String = str(invalid_parts.get(i, invalid_parts.get(str(i), "Invalid part")))
 			draw_string(ThemeDB.fallback_font, _screen(_center(part)) + Vector2(9, -14), reason, HORIZONTAL_ALIGNMENT_LEFT, 280, 13, Color("ff8f92"))
+	# Joint overlays stay visible even when a later drawn panel covers the pin.
+	for i in design.get("parts", []).size():
+		var part: Dictionary = design.parts[i]
+		if not part.kind in MECHANISMS:
+			continue
+		var pin := _screen(_position(part))
+		var tint := Color("fff2af") if selected == i else Color("f4c578")
+		if invalid_parts.has(i) or invalid_parts.has(str(i)):
+			tint = Color("ff6b70")
+		if part.kind == "spring":
+			var endpoint := _screen(_spring_end(part))
+			var delta := endpoint - pin
+			var normal := delta.normalized().orthogonal() * 5
+			var coil := PackedVector2Array([pin])
+			for step in range(1, 12):
+				coil.append(pin + delta * step / 12.0 + normal * (1 if step % 2 else -1))
+			coil.append(endpoint)
+			draw_polyline(coil, tint, 2, true)
+			draw_circle(endpoint, 4, tint)
+		else:
+			draw_circle(pin, 9, Color("101d2b"))
+			draw_circle(pin, 8, tint, false, 2)
+			draw_circle(pin, 3, tint)
+			if part.kind == "powered_hinge":
+				var pair := clampi(int(part.get("key_pair", 0)), 0, KEY_PAIRS.size() - 1)
+				draw_string(ThemeDB.fallback_font, pin + Vector2(12, -10), KEY_PAIRS[pair], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, tint)
+		draw_circle(pin, 4, tint)
+	for index in mechanism_shapes:
+		if index >= 0 and index < design.get("parts", []).size():
+			var loop := PackedVector2Array()
+			for point in VehicleDesign.polygon(design.parts[index]):
+				loop.append(_screen(point))
+			if not loop.is_empty():
+				loop.append(loop[0])
+				draw_polyline(loop, Color("fff2af"), 3, true)
+	if tool == "spring" and mechanism_anchors.size() == 1:
+		draw_dashed_line(_screen(mechanism_anchors[0]), _screen(mouse_world), Color("f4c578"), 2, 5)
 	if not design.is_empty():
 		var stats: Dictionary = VehicleDesign.stats(design)
 		var com: Vector2 = stats.get("com", Vector2.ZERO)
