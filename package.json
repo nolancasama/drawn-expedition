@@ -1,0 +1,10 @@
+{
+  "name": "drawn-expedition",
+  "private": true,
+  "scripts": {
+    "test": "node tools/run-godot.js --headless --path . -s res://tests/run_tests.gd",
+    "import": "node tools/run-godot.js --headless --path . --import",
+    "build:web": "node tools/run-godot.js --headless --path . --export-release Web docs/index.html",
+    "build:win": "node tools/run-godot.js --headless --path . --export-release Windows build/win/DrawnExpedition.exe"
+  }
+}
