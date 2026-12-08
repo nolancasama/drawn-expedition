@@ -6,17 +6,163 @@ const WindTunnel = preload("res://ui/wind_tunnel.gd")
 const Forces = preload("res://physics/vehicle_forces.gd")
 const Missions = preload("res://missions/mission_definition.gd")
 const VehicleThumb = preload("res://ui/vehicle_thumb.gd")
+const Garage = preload("res://ui3d/garage.gd")
+const ProvingGround = preload("res://world3d/proving_ground.gd")
+const Tunnel3D = preload("res://ui3d/wind_tunnel3d.gd")
 var screen: Node
 var developer := false
 var active_mode := "race"
 var active_mission := 1
 var save_notice: Label
+## One shared geometry cache: the garage, previews and drives reuse converted parts.
+var geometry := GeometryCache.new()
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	theme = LabStyle.theme()
-	_show_map()
+	if OS.get_cmdline_user_args().has("--d3d-selftest"):
+		_runtime_selftest()
+		return
+	_show_hub()
+
+## Proves runtime conversion works inside an exported build (no editor, no server):
+## `DrawnExpedition.exe --headless -- --d3d-selftest` prints a line and exits.
+func _runtime_selftest() -> void:
+	var cache := GeometryCache.new()
+	var design := Design3D.starter()
+	var open := Design3D.make_component(design, [[-1.0, 0.7], [1.0, 0.7], [1.0, 1.4], [-1.0, 1.4]], "Steel")
+	open.construction = "open"
+	design.components.append(open)
+	var check := Design3D.validate(design, cache)
+	var stats := Design3D.stats(design, cache)
+	var body := Vehicle3D.create(design, cache)
+	var shapes := 0
+	for child in body.get_children():
+		if child is CollisionShape3D:
+			shapes += 1
+	body.free()
+	var ok: bool = check.valid and cache.conversions >= 2 and shapes > 0
+	print("D3D_SELFTEST %s conversions=%d shapes=%d mass=%.1f frontal=%.2f" % ["OK" if ok else "FAIL", cache.conversions, shapes, stats.mass, stats.frontal_area])
+	if not ok:
+		print("D3D_SELFTEST errors: ", check.errors)
+	get_tree().quit(0 if ok else 1)
+
+func _show_hub() -> void:
+	var column := _page("DRAWN EXPEDITION", "Draw it. Build it in 3D. Drive it. Improve it.", "Hub")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 22)
+	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(row)
+	var design3d: Dictionary = SaveStore.data.design3d
+	var stats3d := Design3D.stats(design3d, geometry)
+	var cards := [
+		["3D GARAGE", "%s  •  %.0f kg  •  %.1f kW\n\nDraw side profiles, give them width, choose solid, hollow, open-top or panel construction, add wheels and an engine, then test the result on the 3D proving ground.\n\nYour vehicle carries forward. Every saved version stays in its history." % [design3d.name, stats3d.mass, stats3d.power / 1000.0], "OPEN 3D GARAGE", _show_garage],
+		["2D CAMPAIGN (classic)", "The original five-mission side-view campaign: race, supply delivery, roadside collection, mountain expedition and the combined expedition.\n\nIt stays playable while the missions are rebuilt in 3D.", "OPEN CAMPAIGN MAP", _show_map],
+	]
+	for card_data in cards:
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(card)
+		var body := VBoxContainer.new()
+		body.add_theme_constant_override("separation", 14)
+		card.add_child(body)
+		body.add_child(LabStyle.label(card_data[0], 28))
+		var text := LabStyle.paragraph(card_data[1])
+		text.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		body.add_child(text)
+		body.add_child(LabStyle.button(card_data[2], card_data[3]))
+	column.add_child(LabStyle.paragraph("The 3D garage started from your 2D campaign vehicle. From now on the two are edited separately."))
+
+func _show_garage() -> void:
+	_clear()
+	var garage := Garage.new()
+	garage.setup(SaveStore.data.design3d, geometry)
+	garage.back_requested.connect(_show_hub)
+	garage.drive_requested.connect(_show_ground)
+	garage.tunnel_requested.connect(func(design): _show_tunnel3d(design))
+	garage.history_requested.connect(func(_design): _show_history3d())
+	add_child(garage)
+	screen = garage
+
+func _show_ground(design: Dictionary) -> void:
+	_clear()
+	var ground := ProvingGround.new()
+	ground.design = Design3D.clone(design)
+	ground.cache = geometry
+	ground.leave_requested.connect(func(): call_deferred("_show_garage"))
+	ground.milestone.connect(func(result: Dictionary):
+		SaveStore.add_snapshot3d(result.label, design, Design3D.stats(design, geometry), result))
+	add_child(ground)
+	screen = ground
+
+func _show_tunnel3d(design: Dictionary) -> void:
+	var stats := Design3D.stats(design, geometry)
+	var column := _page("WIND TUNNEL", "%s  /  frontal area is calculated from the 3D geometry; drag uses an estimated Cd" % design.name)
+	var row := HBoxContainer.new()
+	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", 20)
+	column.add_child(row)
+	var view := Tunnel3D.new()
+	view.grid = stats.frontal_grid
+	view.design = design
+	view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	view.custom_minimum_size = Vector2(560, 300)
+	row.add_child(view)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size.x = 430
+	row.add_child(panel)
+	var info := VBoxContainer.new()
+	panel.add_child(info)
+	var features: Dictionary = stats.cd_features
+	info.add_child(LabStyle.label("Frontal area  %.2f m²  (calculated)" % stats.frontal_area, 19))
+	info.add_child(LabStyle.label("Cd  %.2f  (estimate)" % stats.cd, 19))
+	info.add_child(LabStyle.paragraph("Cd = 0.95 − 0.30 × nose slope − 0.20 × tail taper + 0.12 × underbody gap, kept within 0.30–1.40.\nNose slope %.2f  •  tail taper %.2f  •  underbody gap %.2f m" % [features.nose_slope, features.tail_taper, features.underbody_gap]))
+	var table := "Speed        Drag         Power to hold speed\n"
+	for kmh in [30.0, 60.0, 90.0, 120.0]:
+		var v: float = kmh / 3.6
+		var drag: float = 0.5 * VehicleForces.AIR_DENSITY * stats.cd * stats.frontal_area * v * v
+		var hold: float = VehicleForces.resistance_at_speed(v, stats.mass, stats.cd, stats.frontal_area) * v
+		table += "%3.0f km/h    %5.0f N      %5.1f kW\n" % [kmh, drag, hold / 1000.0]
+	info.add_child(LabStyle.label(table, 16))
+	info.add_child(LabStyle.label("Estimated top speed  %.0f km/h" % (stats.top_speed * 3.6), 19))
+	var previous: Dictionary = SaveStore.data.get("aero3d", {})
+	if not previous.is_empty() and previous.get("name") == design.name:
+		info.add_child(LabStyle.paragraph("Last measurement: frontal %.2f m², Cd %.2f, top speed %.0f km/h" % [previous.frontal_area, previous.cd, previous.top_speed * 3.6]))
+	SaveStore.data["aero3d"] = {"name": design.name, "frontal_area": stats.frontal_area, "cd": stats.cd, "top_speed": stats.top_speed}
+	SaveStore.save()
+	info.add_child(LabStyle.paragraph("Lift and downforce are not modelled yet. No airflow is simulated; the Cd is a rough estimate from the side silhouette."))
+	column.add_child(LabStyle.button("Back to garage", _show_garage))
+
+func _show_history3d() -> void:
+	var column := _page("VEHICLE HISTORY", "%s  /  every saved version can be reloaded; later versions are kept" % SaveStore.data.design3d.name)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(scroll)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	scroll.add_child(row)
+	var entries: Array = SaveStore.data.history3d
+	if entries.is_empty():
+		column.add_child(LabStyle.paragraph("No saved versions yet. Use Save version in the garage, or finish the proving ground course."))
+	for i in entries.size():
+		var entry: Dictionary = entries[i]
+		var card := PanelContainer.new()
+		card.custom_minimum_size = Vector2(250, 0)
+		row.add_child(card)
+		var body := VBoxContainer.new()
+		card.add_child(body)
+		body.add_child(LabStyle.label("v%d" % (i + 1), 24))
+		body.add_child(LabStyle.label(str(entry.label), 15))
+		var s: Dictionary = entry.stats
+		var lines := "%s\n%.0f kg  •  %.1f kW\nCd %.2f  •  frontal %.2f m²\ntop speed ≈ %.0f km/h\n%d parts  •  %d wheel sets" % [str(entry.timestamp).replace("T", " "), s.mass, s.power / 1000.0, s.cd, s.frontal_area, float(s.top_speed) * 3.6, entry.design.components.size(), entry.design.wheels.size()]
+		if entry.get("result", {}).has("time"):
+			lines += "\nCourse %.1f s, delivered %d" % [entry.result.time, int(entry.result.get("delivered", 0))]
+		body.add_child(LabStyle.paragraph(lines))
+		body.add_child(LabStyle.button("Load this version", func():
+			SaveStore.load_snapshot3d(i)
+			_show_garage()))
+	column.add_child(LabStyle.button("Back to garage", _show_garage))
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F1:
@@ -76,6 +222,7 @@ func _show_map() -> void:
 	summary_row.add_child(actions)
 	actions.add_child(LabStyle.button("OPEN WORKSHOP", _show_workshop))
 	actions.add_child(LabStyle.button("VEHICLE TIMELINE", _show_timeline))
+	actions.add_child(LabStyle.button("< MAIN MENU", _show_hub))
 	var route := HBoxContainer.new()
 	route.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	route.add_theme_constant_override("separation", 14)

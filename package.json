@@ -5,6 +5,8 @@
     "test": "node tools/run-godot.js --headless --path . -s res://tests/run_tests.gd",
     "import": "node tools/run-godot.js --headless --path . --import",
     "build:web": "node tools/run-godot.js --headless --path . --export-release Web docs/index.html",
-    "build:win": "node tools/run-godot.js --headless --path . --export-release Windows build/win/DrawnExpedition.exe"
+    "build:win": "node tools/run-godot.js --headless --path . --export-release Windows build/win/DrawnExpedition.exe",
+    "test:3d": "node tools/run-godot.js --headless --path . -s res://tests/run_tests3d.gd",
+    "sync:draw-to-3d": "node tools/sync-draw-to-3d.js"
   }
 }

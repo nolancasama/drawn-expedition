@@ -70,3 +70,83 @@ Source brief: `docs-design/BRIEF.md` (the full original plan). Accepted in full 
 - **Vehicle Timeline screen** (from the campaign map): a card per completed-mission snapshot plus "NOW", with a silhouette thumbnail, mass, power, Cd, lab results, deltas versus the previous card, and "Load this version" (later versions are kept).
 - **Web glyphs:** Godot's bundled web font has no arrows or geometric symbols (→ ← ● ○ ×), and the web build has no system-font fallback, so UI text sticks to ASCII plus basic punctuation (• · – ° ²).
 - **Map cards** show one-line mission summaries. The full briefing is the card tooltip, the workshop's bottom line, and the Drive button tooltip.
+
+## 2026-12-08 — 3D direction: plan review and Phase 1–3 core (Claude, direct)
+
+Source: `docs-design/BRIEF-3D.md`. The plan was accepted in its goals and phase
+order. Changes:
+
+- **Integration through a vendored GDScript port of the module, not an embedded
+  JS runtime.** The module (Apps/draw-to-3d) is TypeScript, and nothing in an
+  exported Godot game can run TS. The module gained a vector profile-solid API
+  (solid, shell, open, panel; convex compound collision; shell-aware mass
+  properties) with a line-for-line GDScript port in `godot/addons/draw_to_3d`,
+  held to the TS reference by shared conformance fixtures.
+  `tools/sync-draw-to-3d.js` vendors it into `addons/draw_to_3d` (never edit
+  the copy).
+  - Rejected: a QuickJS/V8 GDExtension (native binaries, and it breaks the
+    single-threaded Web export).
+  - Rejected: Web-only `JavaScriptBridge`.
+  - Rejected: a geometry engine inside the game.
+  - Verified: an exported Windows build converts at runtime
+    (`DrawnExpedition.exe --headless -- --d3d-selftest`).
+- **The 2D campaign stays playable** until the 3D missions reach parity. A hub
+  screen leads to the 3D garage (front door) and the classic campaign map.
+  Saves are schema 3: `design3d` and `history3d` are added and 2D data is kept.
+  A 2D-only save migrates once: each shape becomes a side profile 1.8 m wide
+  (y flipped to +Y up), and each 2D wheel (an axle) becomes a mirrored wheel
+  pair with half the spring and damper each. The two designs are then edited
+  separately; one vehicle again once the 3D campaign exists.
+- **Frame:** +X forward, +Y up, +Z vehicle right. The side view looks from +Z.
+  Components are side profiles in the vehicle frame (the drawing *is* the
+  placement in X/Y) plus width, lateral offset z, yaw about the profile's
+  centre, and a mirror flag (twin at −z, −yaw). Stable ids (`c#`, `w#`).
+- **Construction types:** solid, hollow shell, open-top container, thin panel.
+  Beams are drawn as thin solids or shells; no separate beam type yet. Default
+  walls: steel 3 mm, aluminium 4 mm, wood 12 mm.
+- **Physics:**
+  - Jolt; every component converted into one RigidBody3D made of
+    ConvexPolygonShape3D pieces (margin 2 mm).
+  - Mass, COM and full inertia tensor from module properties, rotated by yaw,
+    plus wheels and engine by the parallel axis theorem. Godot takes the
+    tensor's diagonal; products of inertia are dropped (documented
+    approximation).
+  - Custom raycast wheels, any number, anywhere:
+    - spring + damper + bump stop;
+    - power-limited drivetrain (same 6:1 law as 2D);
+    - rolling resistance; brakes;
+    - lateral grip with a friction circle μN, μ = min(tyre, surface);
+    - wheels ahead of the COM steer normally, wheels behind it steer the
+      opposite way.
+  - Wheels have no colliders; wheel mass is sprung mass.
+  - Rejected VehicleBody3D: a fixed tyre model, and wheels tied to one body,
+    which blocks hinged multi-body vehicles later.
+- **Aero:** frontal area is *calculated* by rasterising every collision piece
+  and wheel onto the YZ plane (4 cm grid). Cd stays the 2D silhouette estimate
+  and is labelled as such. Drag acts at the COM. The wind tunnel shows the
+  calculated projection and the Cd breakdown; there is no fake airflow. Lift is
+  not modelled.
+- **Editing:** a failed conversion during a drag, vertex edit or field change
+  is reverted to the last valid state with the module's message. The geometry
+  cache keys on the exact request, so only edited components reconvert.
+  Freehand strokes are simplified to ~2 px at the current zoom, and profiles
+  are simplified at 1 cm by the module (max 400 collision pieces).
+- **Top/front views in this phase are placement views** (drag across the width,
+  Q/E yaw, mirror). With yaw and mirror they already make angled blades and
+  V-ploughs. Drawing in the top view (multi-view reconstruction) is deferred
+  to Phase 4.
+- **Proving ground instead of 3D missions for now.** It has a 700 m road, an
+  object field across the road, bumps, a ramp, a 12 % hill, a 2.6 m low bar, a
+  3 m gate and a delivery pad that only counts resting objects. `L` drops
+  crates aimed at the roomiest open-top part, but holding them is pure
+  physics. Completing the course saves a history snapshot.
+- **Rendering:** Forward+ on desktop (MSAA, soft shadows, SSAO, fog);
+  Compatibility on the Web build (`rendering_method.web`). Web is checked in
+  hardware-GPU Chromium (ANGLE D3D11).
+- **Findings from the tests (physics, not bugs):**
+  - A 45° blade sheds objects sideways, but 35° barely does: tan 35° ≈ 0.70 is
+    close to the ~0.55 combined friction.
+  - A blade whose trailing end sits behind the vehicle's nose traps objects in
+    the corner.
+  - Full speed into the object field launches the car.
+  - Players are expected to discover all of these.

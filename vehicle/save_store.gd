@@ -9,7 +9,49 @@ func _ready() -> void:
 	load_save()
 
 func _default() -> Dictionary:
-	return {"schema_version": 2, "design": Design.starter(), "unlocked_missions": [1], "best_results": {}, "history": [], "lab_results": {}}
+	# Schema 3 adds the 3D vehicle (design3d) and its history. The 2D design stays for the
+	# classic campaign until the 3D campaign reaches parity.
+	return {"schema_version": 3, "design": Design.starter(), "unlocked_missions": [1], "best_results": {}, "history": [], "lab_results": {},
+		"design3d": Design3D.starter(), "history3d": []}
+
+func _design3d_schema(value: Variant) -> bool:
+	if not value is Dictionary or value.get("format") != Design3D.FORMAT or not value.get("components") is Array or not value.get("wheels") is Array or not value.get("engine") is Dictionary:
+		return false
+	for component in value.components:
+		if not component is Dictionary or not component.get("id") is String or not component.get("outer") is Array:
+			return false
+		for key in ["width", "z", "yaw", "wall"]:
+			if not _number(component.get(key)):
+				return false
+		for vertex in component.outer:
+			if not _position(vertex):
+				return false
+	for wheel in value.wheels:
+		if not wheel is Dictionary or not wheel.get("id") is String:
+			return false
+		for key in ["x", "y", "z", "radius", "width", "stiffness", "damping", "travel"]:
+			if not _number(wheel.get(key)):
+				return false
+	return true
+
+func set_design3d(design: Dictionary) -> void:
+	data.design3d = Design3D.clone(design)
+	save()
+
+## A complete, reloadable snapshot of the 3D vehicle (drawings, parts, settings, stats).
+func add_snapshot3d(label: String, design: Dictionary, stats: Dictionary, result: Dictionary = {}) -> void:
+	var summary := {"mass": stats.get("mass", 0.0), "power": stats.get("power", 0.0), "cd": stats.get("cd", 0.0),
+		"frontal_area": stats.get("frontal_area", 0.0), "top_speed": stats.get("top_speed", 0.0)}
+	data.history3d.append({"label": label, "design": Design3D.clone(design), "stats": summary, "result": result.duplicate(true),
+		"timestamp": Time.get_datetime_string_from_system(true)})
+	save()
+
+func load_snapshot3d(index: int) -> bool:
+	if index < 0 or index >= data.history3d.size():
+		return false
+	data.design3d = Design3D.clone(data.history3d[index].design)
+	save()
+	return true
 
 func _number(value: Variant) -> bool:
 	return (value is int or value is float) and is_finite(float(value))
@@ -68,6 +110,14 @@ func load_save(path: String = SAVE_PATH) -> bool:
 	if not parsed is Dictionary or not _design_schema(parsed.get("design")):
 		return false
 	data.design = parsed.design
+	if _design3d_schema(parsed.get("design3d")):
+		data.design3d = parsed.design3d
+	else:
+		data.design3d = Design3D.from_2d(data.design)
+	if parsed.get("history3d") is Array:
+		for snapshot in parsed.history3d:
+			if snapshot is Dictionary and _design3d_schema(snapshot.get("design")) and snapshot.get("label") is String:
+				data.history3d.append(snapshot)
 	if parsed.get("unlocked_missions") is Array:
 		for mission in parsed.unlocked_missions:
 			if _number(mission) and int(mission) in range(1, 6) and not data.unlocked_missions.has(int(mission)):
